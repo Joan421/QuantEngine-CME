@@ -1,11 +1,16 @@
 from fastapi import FastAPI, Query, HTTPException
-from src.motor_backtest import cargar_datos_cme, simular_orb_15m, simular_semanal_extremo
+from src.motor_backtest import (
+    cargar_datos_cme,
+    simular_orb_15m,
+    simular_semanal_extremo,
+    simular_pairs_trading_es_nq,
+)
 from src.database import obtener_historial_simulaciones
 
 app = FastAPI(
     title="CME Quant Backtest API",
-    description="API REST para ejecución de simulaciones algorítmicas sobre futuros CME y consulta de historial SQL.",
-    version="1.0.0"
+    description="API REST para simulación cuantitativa, arbitraje estadístico (Pairs Trading) y auditoría SQL.",
+    version="1.1.0"
 )
 
 MAPA_ACTIVOS = {
@@ -16,16 +21,12 @@ MAPA_ACTIVOS = {
 
 @app.get("/")
 def estado_api():
-    return {
-        "estado": "online",
-        "servicio": "CME Quant Backtest API",
-        "activos_soportados": list(MAPA_ACTIVOS.keys())
-    }
+    return {"estado": "online", "servicio": "CME Quant Backtest API", "version": "1.1.0"}
 
 @app.get("/simular")
 def ejecutar_simulacion(
     activo: str = Query("ES", description="Índice CME: ES, NQ o YM"),
-    estrategia: str = Query("ORB", description="Tipo de estrategia: ORB o SEMANAL"),
+    estrategia: str = Query("ORB", description="Estrategia: ORB o SEMANAL"),
     anio_inicio: int = Query(2020, ge=2010, le=2026),
     riesgo_usd: float = Query(10.0, gt=0),
     solo_compras: bool = Query(False)
@@ -51,23 +52,35 @@ def ejecutar_simulacion(
     pnl_neto = round(sum(t["r"] * riesgo_usd for t in trades), 2)
 
     return {
-        "parametros": {
-            "activo": activo_up,
-            "estrategia": estrategia.upper(),
-            "anio_inicio": anio_inicio,
-            "riesgo_usd": riesgo_usd
-        },
-        "metricas": {
-            "total_operaciones": tot,
-            "ganadas_tp": ganadas,
-            "perdidas_sl": perdidas,
-            "win_rate_pct": win_rate,
-            "resultado_neto_usd": pnl_neto
-        },
+        "parametros": {"activo": activo_up, "estrategia": estrategia.upper(), "anio_inicio": anio_inicio},
+        "metricas": {"total_operaciones": tot, "ganadas_tp": ganadas, "perdidas_sl": perdidas, "win_rate_pct": win_rate, "resultado_neto_usd": pnl_neto},
+        "ultimas_5_operaciones": trades[-5:]
+    }
+
+@app.get("/pairs-trading")
+def ejecutar_pairs_trading(
+    anio_inicio: int = Query(2020, ge=2010, le=2026),
+    ventana: int = Query(40, ge=10, le=200, description="Velas de 15m para media móvil"),
+    umbral_z: float = Query(2.0, gt=0.5, le=4.0, description="Desviaciones estándar de entrada"),
+    riesgo_usd: float = Query(10.0, gt=0)
+):
+    """Ejecuta Arbitraje Estadístico (Z-Score Spread) entre ES y NQ."""
+    trades = simular_pairs_trading_es_nq(
+        MAPA_ACTIVOS["ES"][0], MAPA_ACTIVOS["NQ"][0], anio_inicio, ventana, umbral_z
+    )
+    tot = len(trades)
+    ganadas = sum(1 for t in trades if t["res"] == "TP")
+    perdidas = sum(1 for t in trades if t["res"] == "SL")
+    win_rate = round((ganadas / tot) * 100, 2) if tot > 0 else 0.0
+    pnl_neto = round(sum(t["r"] * riesgo_usd for t in trades), 2)
+
+    return {
+        "modelo": "Pairs Trading Institucional (ES / NQ)",
+        "parametros": {"anio_inicio": anio_inicio, "ventana_15m": ventana, "umbral_z_score": umbral_z},
+        "metricas": {"total_operaciones": tot, "ganadas_tp": ganadas, "perdidas_sl": perdidas, "win_rate_pct": win_rate, "resultado_neto_usd": pnl_neto},
         "ultimas_5_operaciones": trades[-5:]
     }
 
 @app.get("/historial-sql")
 def consultar_historial():
-    """Devuelve las últimas simulaciones almacenadas en la base de datos SQLite."""
     return {"historial": obtener_historial_simulaciones()}
