@@ -129,8 +129,9 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         ((pl.col("ratio") - pl.col("media")) / pl.col("std")).alias("z_score")
     )
 
-    trades = []
+        trades = []
     posiciones_abiertas = []
+    z_anterior = 0.0
 
     for row in df_pair.iter_rows(named=True):
         ratio_act = row["ratio"]
@@ -138,7 +139,7 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         z = row["z_score"]
         fecha_str = row["ny_dt"].strftime("%Y-%m-%d %H:%M")
 
-        # 1. Revisar todas las posiciones abiertas actualmente
+        # 1. Revisar posiciones abiertas
         siguen_abiertas = []
         for pos in posiciones_abiertas:
             if pos["lado"] == "LONG":
@@ -157,8 +158,8 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
                     siguen_abiertas.append(pos)
         posiciones_abiertas = siguen_abiertas
 
-        # 2. Abrir nueva señal sin importar si ya hay otras corriendo
-        if z >= umbral_z:
+        # 2. Entrar SOLO en el cruce exacto del umbral (evita entradas tardías en velas consecutivas)
+        if z >= umbral_z and z_anterior < umbral_z:
             distancia = ratio_act - media_act
             posiciones_abiertas.append({
                 "lado": "LONG",
@@ -167,7 +168,7 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
                 "tp": ratio_act + distancia,
                 "sl": media_act
             })
-        elif z <= -umbral_z:
+        elif z <= -umbral_z and z_anterior > -umbral_z:
             distancia = media_act - ratio_act
             posiciones_abiertas.append({
                 "lado": "SHORT",
@@ -176,5 +177,7 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
                 "tp": ratio_act - distancia,
                 "sl": media_act
             })
+
+        z_anterior = z
 
     return trades
