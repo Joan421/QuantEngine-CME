@@ -2,7 +2,6 @@
 
 Plataforma modular de ingeniería de datos, simulación cuantitativa (*backtesting*) y análisis de series temporales financieras desarrollada en **Python**. Diseñada para la ingesta, persistencia relacional y evaluación estadística de modelos de volatilidad, dispersión de precios y microestructura intradía sobre +16 años de datos históricos de alta frecuencia (Futuros CME: ES, NQ, YM).
 
-<img width="1920" height="954" alt="Dashboard Analítico Streamlit" src="https://github.com/d677419a-7731-4368-8c11-27514a68a29f">
 
 ##  Stack Tecnológico y Arquitectura
 * **Lenguaje Core:** Python 3.14
