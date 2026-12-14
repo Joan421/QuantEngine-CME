@@ -109,7 +109,7 @@ def simular_semanal_extremo(df: pl.DataFrame, tick: float, anio_inicio: int = 20
     return trades
 
 def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2020, ventana: int = 40, umbral_z: float = 2.0):
-    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) a favor de la desviación con Ratio 1:1."""
+    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) evaluando todas las señales sin bloqueo."""
     df_es = pl.read_parquet(ruta_es)
     col_t = "ts_event" if "ts_event" in df_es.columns else df_es.columns[0]
     df_es = df_es.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
@@ -130,8 +130,7 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
     )
 
     trades = []
-    en_op, dir_op, fecha_ent = False, None, ""
-    tp_fijo, sl_fijo = 0.0, 0.0
+    posiciones_abiertas = []
 
     for row in df_pair.iter_rows(named=True):
         ratio_act = row["ratio"]
@@ -139,31 +138,43 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         z = row["z_score"]
         fecha_str = row["ny_dt"].strftime("%Y-%m-%d %H:%M")
 
-        if not en_op:
-            if z >= umbral_z:
-                en_op = True
-                dir_op = "LONG_SPREAD_BREAKOUT (Compra NQ / Venta ES)"
-                fecha_ent = fecha_str
-                distancia = ratio_act - media_act
-                tp_fijo = ratio_act + distancia
-                sl_fijo = media_act
-            elif z <= -umbral_z:
-                en_op = True
-                dir_op = "SHORT_SPREAD_BREAKOUT (Venta NQ / Compra ES)"
-                fecha_ent = fecha_str
-                distancia = media_act - ratio_act
-                tp_fijo = ratio_act - distancia
-                sl_fijo = media_act
-        else:
-            if "LONG" in dir_op:
-                if ratio_act <= sl_fijo:
-                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0}); en_op = False
-                elif ratio_act >= tp_fijo:
-                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0}); en_op = False
+        # 1. Revisar todas las posiciones abiertas actualmente
+        siguen_abiertas = []
+        for pos in posiciones_abiertas:
+            if pos["lado"] == "LONG":
+                if ratio_act <= pos["sl"]:
+                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "SL", "r": -1.0})
+                elif ratio_act >= pos["tp"]:
+                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "TP", "r": 1.0})
+                else:
+                    siguen_abiertas.append(pos)
             else:
-                if ratio_act >= sl_fijo:
-                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0}); en_op = False
-                elif ratio_act <= tp_fijo:
-                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0}); en_op = False
+                if ratio_act >= pos["sl"]:
+                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "SL", "r": -1.0})
+                elif ratio_act <= pos["tp"]:
+                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "TP", "r": 1.0})
+                else:
+                    siguen_abiertas.append(pos)
+        posiciones_abiertas = siguen_abiertas
+
+        # 2. Abrir nueva señal sin importar si ya hay otras corriendo
+        if z >= umbral_z:
+            distancia = ratio_act - media_act
+            posiciones_abiertas.append({
+                "lado": "LONG",
+                "fecha": fecha_str,
+                "tipo": "LONG_SPREAD_BREAKOUT (Compra NQ / Venta ES)",
+                "tp": ratio_act + distancia,
+                "sl": media_act
+            })
+        elif z <= -umbral_z:
+            distancia = media_act - ratio_act
+            posiciones_abiertas.append({
+                "lado": "SHORT",
+                "fecha": fecha_str,
+                "tipo": "SHORT_SPREAD_BREAKOUT (Venta NQ / Compra ES)",
+                "tp": ratio_act - distancia,
+                "sl": media_act
+            })
 
     return trades
