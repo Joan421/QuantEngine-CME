@@ -109,7 +109,7 @@ def simular_semanal_extremo(df: pl.DataFrame, tick: float, anio_inicio: int = 20
     return trades
 
 def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2020, ventana: int = 40, umbral_z: float = 2.0):
-    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) evaluando todas las señales sin bloqueo."""
+    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) entrando únicamente en el cruce exacto del umbral."""
     df_es = pl.read_parquet(ruta_es)
     col_t = "ts_event" if "ts_event" in df_es.columns else df_es.columns[0]
     df_es = df_es.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
@@ -129,7 +129,7 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         ((pl.col("ratio") - pl.col("media")) / pl.col("std")).alias("z_score")
     )
 
-        trades = []
+    trades = []
     posiciones_abiertas = []
     z_anterior = 0.0
 
@@ -139,7 +139,6 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         z = row["z_score"]
         fecha_str = row["ny_dt"].strftime("%Y-%m-%d %H:%M")
 
-        # 1. Revisar posiciones abiertas
         siguen_abiertas = []
         for pos in posiciones_abiertas:
             if pos["lado"] == "LONG":
@@ -158,7 +157,6 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
                     siguen_abiertas.append(pos)
         posiciones_abiertas = siguen_abiertas
 
-        # 2. Entrar SOLO en el cruce exacto del umbral (evita entradas tardías en velas consecutivas)
         if z >= umbral_z and z_anterior < umbral_z:
             distancia = ratio_act - media_act
             posiciones_abiertas.append({
