@@ -1,8 +1,8 @@
-# 📊 CME Quant Backtest Engine
+# CME Quant Backtest Engine
 
 Motor modular de análisis cuantitativo, procesamiento de series temporales y simulación histórica (backtesting) desarrollado en Python. Diseñado para la ingesta, limpieza y evaluación estadística de escenarios de riesgo, volatilidad y comportamiento intradía sobre más de 16 años de datos financieros de alta frecuencia (ES, NQ, YM - CME Globex).
 
-## 🚀 Arquitectura y Tecnologías
+## Arquitectura y Tecnologías
 * **Lenguaje:** Python 3.14
 * **Procesamiento de Datos:** Polars & NumPy (procesamiento columnar de +16 años de series temporales minuto a minuto en formato Apache Parquet).
 * **Visualización e Interfaz Web:** Streamlit & Plotly.
