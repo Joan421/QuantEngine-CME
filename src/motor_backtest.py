@@ -109,7 +109,7 @@ def simular_semanal_extremo(df: pl.DataFrame, tick: float, anio_inicio: int = 20
     return trades
 
 def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2020, ventana: int = 40, umbral_z: float = 2.0):
-    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) entrando únicamente en el cruce exacto del umbral."""
+    """Simula Ruptura de Momentum Estadístico (Spread ES/NQ) en velas de 15m con Ratio 1:1."""
     df_es = pl.read_parquet(ruta_es)
     col_t = "ts_event" if "ts_event" in df_es.columns else df_es.columns[0]
     df_es = df_es.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
@@ -129,53 +129,50 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         ((pl.col("ratio") - pl.col("media")) / pl.col("std")).alias("z_score")
     )
 
+    ratios = df_pair["ratio"].to_numpy()
+    medias = df_pair["media"].to_numpy()
+    zs = df_pair["z_score"].to_numpy()
+    fechas = [dt.strftime("%Y-%m-%d %H:%M") for dt in df_pair["ny_dt"].to_list()]
+
     trades = []
-    posiciones_abiertas = []
-    z_anterior = 0.0
+    i = 0
+    n = len(df_pair)
 
-    for row in df_pair.iter_rows(named=True):
-        ratio_act = row["ratio"]
-        media_act = row["media"]
-        z = row["z_score"]
-        fecha_str = row["ny_dt"].strftime("%Y-%m-%d %H:%M")
+    while i < n:
+        z = zs[i]
+        if z >= umbral_z or z <= -umbral_z:
+            ratio_ent = ratios[i]
+            media_ent = medias[i]
+            fecha_ent = fechas[i]
+            es_long = z >= umbral_z
+            dir_op = "LONG_SPREAD_BREAKOUT (Compra NQ / Venta ES)" if es_long else "SHORT_SPREAD_BREAKOUT (Venta NQ / Compra ES)"
+            dist = abs(ratio_ent - media_ent)
 
-        siguen_abiertas = []
-        for pos in posiciones_abiertas:
-            if pos["lado"] == "LONG":
-                if ratio_act <= pos["sl"]:
-                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "SL", "r": -1.0})
-                elif ratio_act >= pos["tp"]:
-                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "TP", "r": 1.0})
+            tp_fijo = (ratio_ent + dist) if es_long else (ratio_ent - dist)
+            sl_fijo = media_ent
+
+            for j in range(i + 1, n):
+                r_act = ratios[j]
+                if es_long:
+                    if r_act <= sl_fijo:
+                        trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0})
+                        i = j
+                        break
+                    elif r_act >= tp_fijo:
+                        trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0})
+                        i = j
+                        break
                 else:
-                    siguen_abiertas.append(pos)
+                    if r_act >= sl_fijo:
+                        trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0})
+                        i = j
+                        break
+                    elif r_act <= tp_fijo:
+                        trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0})
+                        i = j
+                        break
             else:
-                if ratio_act >= pos["sl"]:
-                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "SL", "r": -1.0})
-                elif ratio_act <= pos["tp"]:
-                    trades.append({"fecha": pos["fecha"], "tipo": pos["tipo"], "res": "TP", "r": 1.0})
-                else:
-                    siguen_abiertas.append(pos)
-        posiciones_abiertas = siguen_abiertas
-
-        if z >= umbral_z and z_anterior < umbral_z:
-            distancia = ratio_act - media_act
-            posiciones_abiertas.append({
-                "lado": "LONG",
-                "fecha": fecha_str,
-                "tipo": "LONG_SPREAD_BREAKOUT (Compra NQ / Venta ES)",
-                "tp": ratio_act + distancia,
-                "sl": media_act
-            })
-        elif z <= -umbral_z and z_anterior > -umbral_z:
-            distancia = media_act - ratio_act
-            posiciones_abiertas.append({
-                "lado": "SHORT",
-                "fecha": fecha_str,
-                "tipo": "SHORT_SPREAD_BREAKOUT (Venta NQ / Compra ES)",
-                "tp": ratio_act - distancia,
-                "sl": media_act
-            })
-
-        z_anterior = z
+                break
+        i += 1
 
     return trades
