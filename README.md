@@ -9,7 +9,7 @@ Plataforma modular de ingeniería de datos, simulación cuantitativa (*backtesti
 * **API RESTful:** FastAPI & Uvicorn (exposición de microservicios de simulación en formato JSON con documentación OpenAPI / Swagger UI).
 * **Capa de Presentación y Reportes:** Streamlit, Plotly & OpenPyXL (visualización interactiva de curvas de equidad y exportación automatizada a Excel).
 
-## 📂 Estructura del Proyecto
+##  Estructura del Proyecto
 
     QuantEngine_CME/
     ├── app.py                 # Interfaz analítica interactiva (Streamlit) y exportación .xlsx
