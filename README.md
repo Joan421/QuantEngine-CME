@@ -1,30 +1,49 @@
-# CME Quant Backtest Engine
+# 📊 CME Quant Backtest & Market Microstructure Engine
 
-Motor modular de análisis cuantitativo, procesamiento de series temporales y simulación histórica (backtesting) desarrollado en Python. Diseñado para la ingesta, limpieza y evaluación estadística de escenarios de riesgo, volatilidad y comportamiento intradía sobre más de 16 años de datos financieros de alta frecuencia (ES, NQ, YM - CME Globex).
+Plataforma modular de ingeniería de datos, simulación cuantitativa (*backtesting*) y análisis de series temporales financieras desarrollada en **Python**. Diseñada para la ingesta, persistencia relacional y evaluación estadística de modelos de volatilidad, dispersión de precios y microestructura intradía sobre +16 años de datos históricos de alta frecuencia (Futuros CME: ES, NQ, YM).
 
-## Arquitectura y Tecnologías
-* **Lenguaje:** Python 3.14
-* **Procesamiento de Datos:** Polars & NumPy (procesamiento columnar de +16 años de series temporales minuto a minuto en formato Apache Parquet).
-* **Visualización e Interfaz Web:** Streamlit & Plotly.
-* **Ingesta de Datos:** API Histórica de Databento (`GLBX.MDP3`).
+<img width="1920" height="954" alt="Dashboard Analítico Streamlit" src="https://github.com" />
 
-## Estructura del Proyecto
+## 🚀 Stack Tecnológico y Arquitectura
+* **Lenguaje Core:** Python 3.14
+* **Ingeniería de Datos:** Polars & NumPy (procesamiento columnar vectorizado sobre millones de registros en formato Apache Parquet).
+* **Persistencia Relacional:** SQLite3 / SQL (esquema normalizado para auditoría de ejecuciones, métricas de desempeño y trazabilidad de operaciones).
+* **API RESTful:** FastAPI & Uvicorn (exposición de servicios de simulación en formato JSON con documentación OpenAPI / Swagger).
+* **Capa de Presentación y Reportes:** Streamlit, Plotly & OpenPyXL (visualización interactiva de curvas de equidad y exportación automatizada a Excel).
+
+## 📂 Estructura del Proyecto
 ```text
 QuantEngine_CME/
-├── app.py                 # Dashboard interactivo web en Streamlit
-├── requirements.txt       # Dependencias del proyecto
+├── app.py                 # Interfaz analítica interactiva (Streamlit) y exportación .xlsx
+├── api.py                 # Servidor API RESTful (FastAPI) con documentación Swagger UI
+├── requirements.txt       # Dependencias del entorno
 └── src/
-    ├── indicadores.py     # Cálculo vectorizado de VWAP diario y Volume Profile (POC)
-    └── motor_backtest.py  # Motores de simulación de estrategias y gestión de riesgo
+    ├── database.py        # Capa de persistencia relacional (SQLite / SQL)
+    ├── indicadores.py     # Cálculo vectorizado de VWAP institucional y Volume Profile (POC)
+    └── motor_backtest.py  # Motor de simulación cuantitativa y gestión de riesgo
 ```
-## Modelos y Escenarios Evaluados
 
-1. Análisis de Volatilidad en Apertura (ORB 15m + VWAP): Evaluación estadística de la dispersión de precios en los primeros 15 minutos de la sesión americana (09:30–09:44 NY), utilizando el precio promedio ponderado por volumen (VWAP) como referencia de equilibrio institucional.
-2. Detección de Valores Atípicos y Control de Riesgo: Identificación de desviaciones extremas respecto a máximos semanales previos, aplicando reglas estrictas de exposición y relación riesgo-beneficio (1:1) para medir el drawdown y la estabilidad del portafolio.
+## 🧠 Modelos Cuantitativos Implementados
+1. **Análisis de Dispersión en Apertura (ORB 15m + VWAP):** Evaluación estadística de rupturas de volatilidad durante los primeros 15 minutos de la sesión regular americana (09:30–09:44 NY), utilizando el precio promedio ponderado por volumen (VWAP) como referencia de equilibrio institucional.
+2. **Reversión a la Media en Extremos de Liquidez Semanal:** Modelado de desviaciones sobre máximos de ciclos semanales previos bajo parámetros estrictos de control de riesgo (1:1) para evaluación de *drawdown* y estabilidad estadística.
 
+## ⚙️ Despliegue Local
 
-## ⚙️ Instalación y Ejecución
+### 1. Instalación de dependencias
 ```bash
 pip install -r requirements.txt
+```
+
+### 2. Ejecución del Dashboard Analítico (Streamlit)
+```bash
 python -m streamlit run app.py
 ```
+
+### 3. Ejecución del Servicio API REST (FastAPI)
+```bash
+python -m uvicorn api:app --reload
+```
+*Documentación interactiva disponible en:* `http://127.0.0.1:8000/docs`
+<img width="1920" height="954" alt="image" src="https://github.com/user-attachments/assets/d677419a-7731-4368-8c11-27514a68a29f" />
+<img width="1191" height="958" alt="image" src="https://github.com/user-attachments/assets/722ab24e-d2de-48a0-a906-da507b2d5333" />
+
