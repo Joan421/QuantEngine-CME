@@ -1,17 +1,17 @@
-# 📊 CME Quant Backtest & Market Microstructure Engine
+#  CME Quant Backtest & Market Microstructure Engine
 
 Plataforma modular de ingeniería de datos, simulación cuantitativa (*backtesting*) y análisis de series temporales financieras desarrollada en **Python**. Diseñada para la ingesta, persistencia relacional y evaluación estadística de modelos de volatilidad, dispersión de precios y microestructura intradía sobre +16 años de datos históricos de alta frecuencia (Futuros CME: ES, NQ, YM).
 
 <img width="1920" height="954" alt="Dashboard Analítico Streamlit" src="https://github.com" />
 
-## 🚀 Stack Tecnológico y Arquitectura
+##  Stack Tecnológico y Arquitectura
 * **Lenguaje Core:** Python 3.14
 * **Ingeniería de Datos:** Polars & NumPy (procesamiento columnar vectorizado sobre millones de registros en formato Apache Parquet).
 * **Persistencia Relacional:** SQLite3 / SQL (esquema normalizado para auditoría de ejecuciones, métricas de desempeño y trazabilidad de operaciones).
 * **API RESTful:** FastAPI & Uvicorn (exposición de servicios de simulación en formato JSON con documentación OpenAPI / Swagger).
 * **Capa de Presentación y Reportes:** Streamlit, Plotly & OpenPyXL (visualización interactiva de curvas de equidad y exportación automatizada a Excel).
 
-## 📂 Estructura del Proyecto
+##  Estructura del Proyecto
 ```text
 QuantEngine_CME/
 ├── app.py                 # Interfaz analítica interactiva (Streamlit) y exportación .xlsx
@@ -23,11 +23,12 @@ QuantEngine_CME/
     └── motor_backtest.py  # Motor de simulación cuantitativa y gestión de riesgo
 ```
 
-## 🧠 Modelos Cuantitativos Implementados
+##  Modelos Cuantitativos Implementados
+
 1. **Análisis de Dispersión en Apertura (ORB 15m + VWAP):** Evaluación estadística de rupturas de volatilidad durante los primeros 15 minutos de la sesión regular americana (09:30–09:44 NY), utilizando el precio promedio ponderado por volumen (VWAP) como referencia de equilibrio institucional.
 2. **Reversión a la Media en Extremos de Liquidez Semanal:** Modelado de desviaciones sobre máximos de ciclos semanales previos bajo parámetros estrictos de control de riesgo (1:1) para evaluación de *drawdown* y estabilidad estadística.
 
-## ⚙️ Despliegue Local
+##  Despliegue Local
 
 ### 1. Instalación de dependencias
 ```bash
