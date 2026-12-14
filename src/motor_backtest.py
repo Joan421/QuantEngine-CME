@@ -107,3 +107,52 @@ def simular_semanal_extremo(df: pl.DataFrame, tick: float, anio_inicio: int = 20
                 if h >= sl: trades.append({"fecha": fecha_sem, "tipo": "VENTA", "res": "SL", "r": -1.0}); break
                 if l <= tp: trades.append({"fecha": fecha_sem, "tipo": "VENTA", "res": "TP", "r": 1.0}); break
     return trades
+
+def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2020, ventana: int = 40, umbral_z: float = 2.0):
+    """Simula Arbitraje Estadístico (Z-Score del Spread ES/NQ) en velas de 15m (Ratio 1:1)."""
+    df_es = pl.read_parquet(ruta_es)
+    col_t = "ts_event" if "ts_event" in df_es.columns else df_es.columns[0]
+    df_es = df_es.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+    es_15m = df_es.group_by_dynamic("ny_dt", every="15m").agg(pl.col("close").last().alias("c_es"))
+
+    df_nq = pl.read_parquet(ruta_nq)
+    col_tn = "ts_event" if "ts_event" in df_nq.columns else df_nq.columns[0]
+    df_nq = df_nq.with_columns(pl.col(col_tn).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+    nq_15m = df_nq.group_by_dynamic("ny_dt", every="15m").agg(pl.col("close").last().alias("c_nq"))
+
+    # Sincronizar ambos índices en el tiempo y calcular Ratio + Z-Score
+    df_pair = es_15m.join(nq_15m, on="ny_dt", how="inner").filter(pl.col("ny_dt").dt.year() >= anio_inicio).sort("ny_dt")
+    df_pair = df_pair.with_columns((pl.col("c_nq") / pl.col("c_es")).alias("ratio"))
+    df_pair = df_pair.with_columns([
+        pl.col("ratio").rolling_mean(window_size=ventana).alias("media"),
+        pl.col("ratio").rolling_std(window_size=ventana).alias("std"),
+    ]).drop_nulls().filter(pl.col("std") > 0).with_columns(
+        ((pl.col("ratio") - pl.col("media")) / pl.col("std")).alias("z_score")
+    )
+
+    trades = []
+    en_op, dir_op, fecha_ent = False, None, ""
+    sl_z = umbral_z * 2.0  # Ratio 1:1 exacto: entrada en +/-2.0, TP en 0.0, SL en +/-4.0
+
+    for row in df_pair.iter_rows(named=True):
+        z = row["z_score"]
+        fecha_str = row["ny_dt"].strftime("%Y-%m-%d %H:%M")
+
+        if not en_op:
+            if z >= umbral_z:
+                en_op, dir_op, fecha_ent = True, "SHORT_SPREAD (Venta NQ / Compra ES)", fecha_str
+            elif z <= -umbral_z:
+                en_op, dir_op, fecha_ent = True, "LONG_SPREAD (Compra NQ / Venta ES)", fecha_str
+        else:
+            if "SHORT" in dir_op:
+                if z >= sl_z:
+                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0}); en_op = False
+                elif z <= 0.0:
+                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0}); en_op = False
+            else:
+                if z <= -sl_z:
+                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "SL", "r": -1.0}); en_op = False
+                elif z >= 0.0:
+                    trades.append({"fecha": fecha_ent, "tipo": dir_op, "res": "TP", "r": 1.0}); en_op = False
+
+    return trades
