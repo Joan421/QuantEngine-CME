@@ -1,0 +1,73 @@
+from fastapi import FastAPI, Query, HTTPException
+from src.motor_backtest import cargar_datos_cme, simular_orb_15m, simular_semanal_extremo
+from src.database import obtener_historial_simulaciones
+
+app = FastAPI(
+    title="CME Quant Backtest API",
+    description="API REST para ejecución de simulaciones algorítmicas sobre futuros CME y consulta de historial SQL.",
+    version="1.0.0"
+)
+
+MAPA_ACTIVOS = {
+    "ES": (r"C:\Datos_Futuros\ES_1m.parquet", 0.25),
+    "NQ": (r"C:\Datos_Futuros\NQ_1m.parquet", 0.25),
+    "YM": (r"C:\Datos_Futuros\YM_1m.parquet", 1.0),
+}
+
+@app.get("/")
+def estado_api():
+    return {
+        "estado": "online",
+        "servicio": "CME Quant Backtest API",
+        "activos_soportados": list(MAPA_ACTIVOS.keys())
+    }
+
+@app.get("/simular")
+def ejecutar_simulacion(
+    activo: str = Query("ES", description="Índice CME: ES, NQ o YM"),
+    estrategia: str = Query("ORB", description="Tipo de estrategia: ORB o SEMANAL"),
+    anio_inicio: int = Query(2020, ge=2010, le=2026),
+    riesgo_usd: float = Query(10.0, gt=0),
+    solo_compras: bool = Query(False)
+):
+    activo_up = activo.upper()
+    if activo_up not in MAPA_ACTIVOS:
+        raise HTTPException(status_code=400, detail="Activo inválido. Usa ES, NQ o YM.")
+
+    ruta, tick = MAPA_ACTIVOS[activo_up]
+    df = cargar_datos_cme(ruta)
+
+    if estrategia.upper() == "ORB":
+        trades = simular_orb_15m(df, tick, anio_inicio, solo_compras)
+    elif estrategia.upper() == "SEMANAL":
+        trades = simular_semanal_extremo(df, tick, anio_inicio)
+    else:
+        raise HTTPException(status_code=400, detail="Estrategia inválida. Usa ORB o SEMANAL.")
+
+    tot = len(trades)
+    ganadas = sum(1 for t in trades if t["res"] == "TP")
+    perdidas = sum(1 for t in trades if t["res"] == "SL")
+    win_rate = round((ganadas / tot) * 100, 2) if tot > 0 else 0.0
+    pnl_neto = round(sum(t["r"] * riesgo_usd for t in trades), 2)
+
+    return {
+        "parametros": {
+            "activo": activo_up,
+            "estrategia": estrategia.upper(),
+            "anio_inicio": anio_inicio,
+            "riesgo_usd": riesgo_usd
+        },
+        "metricas": {
+            "total_operaciones": tot,
+            "ganadas_tp": ganadas,
+            "perdidas_sl": perdidas,
+            "win_rate_pct": win_rate,
+            "resultado_neto_usd": pnl_neto
+        },
+        "ultimas_5_operaciones": trades[-5:]
+    }
+
+@app.get("/historial-sql")
+def consultar_historial():
+    """Devuelve las últimas simulaciones almacenadas en la base de datos SQLite."""
+    return {"historial": obtener_historial_simulaciones()}

@@ -1,11 +1,13 @@
+import io
 import streamlit as st
 import plotly.express as px
 import pandas as pd
 from src.motor_backtest import cargar_datos_cme, simular_orb_15m, simular_semanal_extremo
+from src.database import guardar_simulacion, obtener_historial_simulaciones
 
 st.set_page_config(page_title="CME Quant Backtest Engine", layout="wide")
 st.title("📊 Motor Cuantitativo de Backtesting — Futuros CME")
-st.markdown("Análisis estadístico sobre series históricas institucionales (1m / 15m) con **Polars** y **Python**.")
+st.markdown("Arquitectura modular con **Polars**, **Streamlit** y persistencia relacional en **SQL**.")
 
 with st.sidebar:
     st.header("Configuración del Experimento")
@@ -54,6 +56,38 @@ if trades:
     c3.metric("Win Rate (%)", f"{win_rate:.2f}%")
     c4.metric("Resultado Neto ($ USD)", f"${pnl_total:+,.2f}")
 
+    # Preparar Excel nativo (.xlsx) con dos hojas limpias
+    buffer_excel = io.BytesIO()
+    df_resumen = pd.DataFrame([{
+        "Activo": activo,
+        "Estrategia": estrategia,
+        "Anio_Inicio": anio_inicio,
+        "Total_Operaciones": tot,
+        "Ganadas_TP": ganadas,
+        "Perdidas_SL": perdidas,
+        "Win_Rate_Pct": round(win_rate, 2),
+        "Resultado_Neto_USD": round(pnl_total, 2)
+    }])
+
+    with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
+        df_resumen.to_excel(writer, sheet_name="Resumen_Ejecutivo", index=False)
+        df_res.to_excel(writer, sheet_name="Detalle_Operaciones", index=False)
+
+    col_btn1, col_btn2 = st.columns(2)
+    with col_btn1:
+        if st.button("💾 Guardar Experimento en Base de Datos SQL"):
+            nombre_est = f"{estrategia} {'(Solo Compras)' if solo_compras else ''}".strip()
+            sim_id = guardar_simulacion(activo, nombre_est, anio_inicio, trades, riesgo_usd)
+            st.success(f"¡Experimento #{sim_id} y sus {tot} operaciones guardados en quant_cme.db!")
+
+    with col_btn2:
+        st.download_button(
+            label="📥 Descargar Reporte Limpio en Excel (.xlsx)",
+            data=buffer_excel.getvalue(),
+            file_name=f"Reporte_{activo[:2]}_{anio_inicio}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
     fig = px.line(
         df_res, x="fecha", y="capital_acumulado",
         title=f"Curva de Equidad Acumulada — {activo} ({estrategia})",
@@ -61,7 +95,16 @@ if trades:
     )
     st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Registro Auditado de Últimas 15 Operaciones")
+    # TABLA 1: Últimas 15 operaciones directamente en pantalla
+    st.subheader("📋 Registro Auditado de Últimas 15 Operaciones")
     st.dataframe(df_res.tail(15), use_container_width=True)
+
+    # TABLA 2: Historial guardado en SQLite
+    st.subheader("🗄️ Historial de Experimentos Guardados (Base de Datos SQL)")
+    historial_sql = obtener_historial_simulaciones()
+    if historial_sql:
+        st.dataframe(pd.DataFrame(historial_sql), use_container_width=True)
+    else:
+        st.info("Aún no has guardado simulaciones. Haz clic en el botón de guardar para registrar este experimento en SQL.")
 else:
     st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
