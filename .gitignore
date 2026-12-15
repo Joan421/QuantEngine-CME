@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.db
+*.parquet
+!data/*_sample.parquet
+.env
