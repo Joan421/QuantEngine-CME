@@ -4,13 +4,14 @@ from src.motor_backtest import (
     simular_orb_15m,
     simular_semanal_extremo,
     simular_pairs_trading_es_nq,
+    simular_ruptura_bajista_vwap_15m,
 )
 from src.database import obtener_historial_simulaciones
 
 app = FastAPI(
     title="CME Quant Backtest API",
-    description="API REST para simulación cuantitativa, arbitraje estadístico (Pairs Trading) y auditoría SQL.",
-    version="1.1.0"
+    description="API REST para simulación cuantitativa, arbitraje estadístico y auditoría SQL.",
+    version="1.2.0"
 )
 
 MAPA_ACTIVOS = {
@@ -21,12 +22,12 @@ MAPA_ACTIVOS = {
 
 @app.get("/")
 def estado_api():
-    return {"estado": "online", "servicio": "CME Quant Backtest API", "version": "1.1.0"}
+    return {"estado": "online", "servicio": "CME Quant Backtest API", "version": "1.2.0"}
 
 @app.get("/simular")
 def ejecutar_simulacion(
     activo: str = Query("ES", description="Índice CME: ES, NQ o YM"),
-    estrategia: str = Query("ORB", description="Estrategia: ORB o SEMANAL"),
+    estrategia: str = Query("VWAP_15M", description="Estrategia: VWAP_15M, ORB o SEMANAL"),
     anio_inicio: int = Query(2020, ge=2010, le=2026),
     riesgo_usd: float = Query(10.0, gt=0),
     solo_compras: bool = Query(False)
@@ -37,13 +38,16 @@ def ejecutar_simulacion(
 
     ruta, tick = MAPA_ACTIVOS[activo_up]
     df = cargar_datos_cme(ruta)
+    est_up = estrategia.upper()
 
-    if estrategia.upper() == "ORB":
+    if est_up == "VWAP_15M":
+        trades = simular_ruptura_bajista_vwap_15m(df, tick, anio_inicio)
+    elif est_up == "ORB":
         trades = simular_orb_15m(df, tick, anio_inicio, solo_compras)
-    elif estrategia.upper() == "SEMANAL":
+    elif est_up == "SEMANAL":
         trades = simular_semanal_extremo(df, tick, anio_inicio)
     else:
-        raise HTTPException(status_code=400, detail="Estrategia inválida. Usa ORB o SEMANAL.")
+        raise HTTPException(status_code=400, detail="Estrategia inválida. Usa VWAP_15M, ORB o SEMANAL.")
 
     tot = len(trades)
     ganadas = sum(1 for t in trades if t["res"] == "TP")
@@ -52,7 +56,7 @@ def ejecutar_simulacion(
     pnl_neto = round(sum(t["r"] * riesgo_usd for t in trades), 2)
 
     return {
-        "parametros": {"activo": activo_up, "estrategia": estrategia.upper(), "anio_inicio": anio_inicio},
+        "parametros": {"activo": activo_up, "estrategia": est_up, "anio_inicio": anio_inicio},
         "metricas": {"total_operaciones": tot, "ganadas_tp": ganadas, "perdidas_sl": perdidas, "win_rate_pct": win_rate, "resultado_neto_usd": pnl_neto},
         "ultimas_5_operaciones": trades[-5:]
     }
@@ -64,7 +68,6 @@ def ejecutar_pairs_trading(
     umbral_z: float = Query(2.0, gt=0.5, le=4.0, description="Desviaciones estándar de entrada"),
     riesgo_usd: float = Query(10.0, gt=0)
 ):
-    """Ejecuta Arbitraje Estadístico (Z-Score Spread) entre ES y NQ."""
     trades = simular_pairs_trading_es_nq(
         MAPA_ACTIVOS["ES"][0], MAPA_ACTIVOS["NQ"][0], anio_inicio, ventana, umbral_z
     )
@@ -75,7 +78,7 @@ def ejecutar_pairs_trading(
     pnl_neto = round(sum(t["r"] * riesgo_usd for t in trades), 2)
 
     return {
-        "modelo": "Pairs Trading Institucional (ES / NQ)",
+        "modelo": "Pairs Breakout Institucional (ES / NQ)",
         "parametros": {"anio_inicio": anio_inicio, "ventana_15m": ventana, "umbral_z_score": umbral_z},
         "metricas": {"total_operaciones": tot, "ganadas_tp": ganadas, "perdidas_sl": perdidas, "win_rate_pct": win_rate, "resultado_neto_usd": pnl_neto},
         "ultimas_5_operaciones": trades[-5:]
