@@ -14,11 +14,18 @@ app = FastAPI(
     version="1.2.0"
 )
 
+import os
+
+def ruta_datos(simbolo):
+    ruta_local = rf"C:\Datos_Futuros\{simbolo}_1m.parquet"
+    return ruta_local if os.path.exists(ruta_local) else rf"data/{simbolo}_sample.parquet"
+
 MAPA_ACTIVOS = {
-    "ES": (r"C:\Datos_Futuros\ES_1m.parquet", 0.25),
-    "NQ": (r"C:\Datos_Futuros\NQ_1m.parquet", 0.25),
-    "YM": (r"C:\Datos_Futuros\YM_1m.parquet", 1.0),
+    "ES": (ruta_datos("ES"), 0.25),
+    "NQ": (ruta_datos("NQ"), 0.25),
+    "YM": (ruta_datos("YM"), 1.0),
 }
+
 
 @app.get("/")
 def estado_api():

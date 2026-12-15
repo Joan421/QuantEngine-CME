@@ -15,11 +15,18 @@ st.set_page_config(page_title="CME Quant Backtest Engine", layout="wide")
 st.title("📊 Motor Cuantitativo de Backtesting — Futuros CME")
 st.markdown("Arquitectura modular con **Polars**, **Streamlit** y persistencia relacional en **SQL**.")
 
+import os
+
+def ruta_datos(simbolo):
+    ruta_local = rf"C:\Datos_Futuros\{simbolo}_1m.parquet"
+    return ruta_local if os.path.exists(ruta_local) else rf"data/{simbolo}_sample.parquet"
+
 mapa_archivos = {
-    "ES (S&P 500)": (r"C:\Datos_Futuros\ES_1m.parquet", 0.25),
-    "NQ (Nasdaq-100)": (r"C:\Datos_Futuros\NQ_1m.parquet", 0.25),
-    "YM (Dow Jones)": (r"C:\Datos_Futuros\YM_1m.parquet", 1.0),
+    "ES (S&P 500)": (ruta_datos("ES"), 0.25),
+    "NQ (Nasdaq-100)": (ruta_datos("NQ"), 0.25),
+    "YM (Dow Jones)": (ruta_datos("YM"), 1.0),
 }
+
 
 with st.sidebar:
     st.header("Configuración del Experimento")
