@@ -176,3 +176,61 @@ def simular_pairs_trading_es_nq(ruta_es: str, ruta_nq: str, anio_inicio: int = 2
         i += 1
 
     return trades
+
+def simular_ruptura_bajista_vwap_15m(df: pl.DataFrame, tick: float, anio_inicio: int = 2020):
+    """Simula ruptura bajista de VWAP en 15m (Solo Ventas, mín 2 velas bajo VWAP, SL Máximo Spot, 1:1)."""
+    df_f = df.filter(pl.col("dia_op").dt.year() >= anio_inicio)
+    df_15m = df_f.group_by_dynamic("ny_dt", every="15m").agg([
+        pl.col("high").max().alias("high"),
+        pl.col("low").min().alias("low"),
+        pl.col("close").last().alias("close"),
+        pl.col("vwap").last().alias("vwap"),
+        pl.col("dia_op").first().alias("dia_op"),
+    ]).with_columns(
+        (pl.col("ny_dt") + pl.duration(hours=6)).dt.time().alias("hs")
+    ).sort("ny_dt")
+
+    spot = df_15m.filter((pl.col("hs") >= time(15, 30)) & (pl.col("hs") <= time(22, 0))).sort("ny_dt")
+    trades = []
+    r_min = 4 * tick
+
+    for d_tup, g in spot.group_by("dia_op", maintain_order=True):
+        dia = d_tup[0] if isinstance(d_tup, tuple) else d_tup
+        if len(g) < 6:
+            continue
+
+        est, velas_rupt = 0, 0
+        spot_high = float(g["high"][0])
+        ent, sl, tp = 0.0, 0.0, 0.0
+
+        for row in g.iter_rows(named=True):
+            h, l, c, vwap, hs = row["high"], row["low"], row["close"], row["vwap"], row["hs"]
+            if est in (0, 1):
+                spot_high = max(spot_high, h)
+
+            if est == 0:
+                if hs >= time(21, 0):
+                    break
+                if c > vwap and l > vwap:
+                    est = 1
+            elif est == 1:
+                if hs >= time(21, 0):
+                    break
+                if c < vwap:
+                    velas_rupt += 1
+                    if velas_rupt >= 2:
+                        riesgo = spot_high - c
+                        if riesgo >= r_min:
+                            est, ent, sl = 2, c, spot_high
+                            tp = ent - riesgo
+                        else:
+                            break
+                else:
+                    velas_rupt = 0
+            elif est == 2:
+                if h >= sl:
+                    trades.append({"fecha": str(dia), "tipo": "VENTA_VWAP_15M", "res": "SL", "r": -1.0}); break
+                if l <= tp:
+                    trades.append({"fecha": str(dia), "tipo": "VENTA_VWAP_15M", "res": "TP", "r": 1.0}); break
+    return trades
+
