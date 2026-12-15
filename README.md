@@ -42,9 +42,6 @@ Plataforma modular de ingeniería de datos, simulación cuantitativa (*backtesti
 * **Documentación interactiva (Swagger UI):** `http://127.0.0.1:8000/docs`
 * **Endpoint de Arbitraje / Pairs Breakout:** `GET /pairs-trading`
 
-<img width="1920" height="954" alt="Dashboard Analítico Streamlit" src="https://github.com" />
-<img width="1191" height="958" alt="Documentación API REST Swagger" src="https://github.com" />
-
 <img width="1920" height="954" alt="image" src="https://github.com/user-attachments/assets/d677419a-7731-4368-8c11-27514a68a29f" />
 <img width="1191" height="958" alt="image" src="https://github.com/user-attachments/assets/722ab24e-d2de-48a0-a906-da507b2d5333" />
 
