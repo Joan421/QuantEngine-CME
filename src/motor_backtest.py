@@ -1,4 +1,4 @@
-from datetime import time
+from datetime import date, time, timedelta
 import polars as pl
 from src.indicadores import agregar_vwap_diario
 
@@ -345,6 +345,149 @@ def simular_swing_poc_vwap_cvd_1h(ruta_parquet: str, tick: float, anio_inicio: i
             if riesgo >= r_min:
                 en_op, dir_op, ent, sl, tp, fecha_ent = True, "VENTA", c[i], sl_cand, c[i] - riesgo, fechas[i]
                 sem_ultimo_trade = semanas[i]
+
+    return trades
+
+def simular_swing_poc_vwap_cvd_v2(ruta_parquet: str, tick: float, anio_inicio: int = 2020, ratio_tp: float = 1.5, filtrar_noticias: bool = True):
+    """
+    Swing 1H Institucional v2.0:
+    - Sesgo Trimestral (Apertura Trimestral + EMA 200) para habilitar Compras o Ventas.
+    - Filtro de No-Agotamiento RSI(14) entre 25 y 70.
+    - Filtro opcional de noticias macro (NFP / CPI) y cierre obligatorio 1 día antes del vencimiento trimestral.
+    """
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns([
+        (pl.col("ny_dt") + pl.duration(hours=6)).dt.date().alias("dia_op"),
+        (((pl.col("high") + pl.col("low") + pl.col("close")) / 3.0) * pl.col("volume")).alias("pv"),
+        pl.when((pl.col("high") - pl.col("low")) > 0)
+        .then(pl.col("volume") * (((pl.col("close") - pl.col("low")) - (pl.col("high") - pl.col("close"))) / (pl.col("high") - pl.col("low"))))
+        .otherwise(0.0).alias("delta_vol"),
+    ]).filter(pl.col("dia_op").dt.weekday() <= 5).with_columns([
+        (pl.col("dia_op").dt.iso_year().cast(pl.Utf8) + "_" + pl.col("dia_op").dt.week().cast(pl.Utf8)).alias("semana_op"),
+        (pl.col("dia_op").dt.year().cast(pl.Utf8) + "_Q" + (((pl.col("dia_op").dt.month() - 1) // 3) + 1).cast(pl.Utf8)).alias("trimestre"),
+    ]).sort("ny_dt")
+
+    df = df.with_columns([
+        pl.col("pv").cum_sum().over("semana_op").alias("cum_pv_sem"),
+        pl.col("volume").cum_sum().over("semana_op").alias("cum_vol_sem"),
+        pl.col("delta_vol").cum_sum().over("semana_op").alias("cvd_sem"),
+    ]).with_columns(
+        pl.when(pl.col("cum_vol_sem") > 0).then(pl.col("cum_pv_sem") / pl.col("cum_vol_sem")).otherwise(pl.col("close")).alias("vwap_sem")
+    )
+
+    paso_bin = tick * 20.0
+    poc_sem = (
+        df.with_columns(((pl.col("close") / paso_bin).round(0) * paso_bin).alias("nivel_p"))
+        .group_by(["semana_op", "nivel_p"]).agg(pl.col("volume").sum().alias("vol_n"))
+        .sort(["semana_op", "vol_n"], descending=[False, True])
+        .group_by("semana_op", maintain_order=True).first()
+        .select(["semana_op", pl.col("nivel_p").alias("poc_act")])
+    )
+    ext_sem = (
+        df.group_by("semana_op", maintain_order=True).agg(pl.col("ny_dt").min().alias("ini"))
+        .sort("ini").join(poc_sem, on="semana_op", how="left")
+        .with_columns(pl.col("poc_act").shift(1).alias("prev_poc"))
+    )
+    ap_trim = df.group_by("trimestre", maintain_order=True).agg(pl.col("open").first().alias("quarterly_open"))
+
+    df_1h = df.group_by_dynamic("ny_dt", every="1h").agg([
+        pl.col("high").max().alias("high"),
+        pl.col("low").min().alias("low"),
+        pl.col("close").last().alias("close"),
+        pl.col("vwap_sem").last().alias("vwap_sem"),
+        pl.col("cvd_sem").last().alias("cvd_sem"),
+        pl.col("dia_op").first().alias("dia_op"),
+        pl.col("semana_op").first().alias("semana_op"),
+        pl.col("trimestre").first().alias("trimestre"),
+    ]).with_columns([
+        pl.col("dia_op").dt.weekday().alias("dia_sem"),
+        (pl.col("high") - pl.col("low")).rolling_mean(window_size=24).alias("atr24"),
+        pl.col("close").ewm_mean(span=200).alias("ema200"),
+        pl.col("close").diff().alias("diff_c"),
+    ]).with_columns([
+        pl.when(pl.col("diff_c") > 0).then(pl.col("diff_c")).otherwise(0.0).ewm_mean(span=14).alias("gain"),
+        pl.when(pl.col("diff_c") < 0).then(-pl.col("diff_c")).otherwise(0.0).ewm_mean(span=14).alias("loss"),
+    ]).with_columns(
+        (100.0 - (100.0 / (1.0 + (pl.col("gain") / pl.when(pl.col("loss") > 0).then(pl.col("loss")).otherwise(1e-8))))).alias("rsi14")
+    ).join(ext_sem.select(["semana_op", "prev_poc"]), on="semana_op", how="left").join(ap_trim, on="trimestre", how="left").drop_nulls().sort("ny_dt")
+
+    df_1h = df_1h.filter(pl.col("dia_op").dt.year() >= anio_inicio)
+    if len(df_1h) < 10:
+        return []
+
+    jueves_cierre = set()
+    dias_bloqueo = set()
+    for anio in range(anio_inicio, 2027):
+        for mes in (3, 6, 9, 12):
+            p_dia = date(anio, mes, 1)
+            tercer_viernes = p_dia + timedelta(days=((4 - p_dia.weekday()) % 7) + 14)
+            j_prev = tercer_viernes - timedelta(days=1)
+            jueves_cierre.add(j_prev)
+            dias_bloqueo.add(j_prev)
+            dias_bloqueo.add(tercer_viernes)
+
+    h, l, c = df_1h["high"].to_numpy(), df_1h["low"].to_numpy(), df_1h["close"].to_numpy()
+    vwap_s, cvd_s, poc = df_1h["vwap_sem"].to_numpy(), df_1h["cvd_sem"].to_numpy(), df_1h["prev_poc"].to_numpy()
+    atr24, ema200 = df_1h["atr24"].to_numpy(), df_1h["ema200"].to_numpy()
+    q_open, rsi = df_1h["quarterly_open"].to_numpy(), df_1h["rsi14"].to_numpy()
+    semanas, d_sem = df_1h["semana_op"].to_numpy(), df_1h["dia_sem"].to_numpy()
+    dias, dts = df_1h["dia_op"].to_list(), df_1h["ny_dt"].to_list()
+
+    trades = []
+    en_op, dir_op, ent, sl, tp, dt_ent = False, "", 0.0, 0.0, 0.0, ""
+    sem_ult = None
+
+    for i in range(4, len(df_1h)):
+        d_act, dt_act = dias[i], dts[i]
+        if en_op:
+            if d_act in jueves_cierre and dt_act.hour >= 16:
+                r_cierre = round(float(((c[i] - ent) / (ent - sl)) if dir_op == "COMPRA" else ((ent - c[i]) / (sl - ent))), 2)
+                trades.append({"fecha": dt_ent, "tipo": f"SWING_V2_{dir_op}_CIERRE_TRIM", "res": "TP" if r_cierre > 0 else "SL", "r": r_cierre})
+                en_op = False
+                continue
+            if dir_op == "COMPRA":
+                if l[i] <= sl:
+                    trades.append({"fecha": dt_ent, "tipo": "SWING_V2_COMPRA", "res": "SL", "r": -1.0}); en_op = False
+                elif h[i] >= tp:
+                    trades.append({"fecha": dt_ent, "tipo": "SWING_V2_COMPRA", "res": "TP", "r": ratio_tp}); en_op = False
+            else:
+                if h[i] >= sl:
+                    trades.append({"fecha": dt_ent, "tipo": "SWING_V2_VENTA", "res": "SL", "r": -1.0}); en_op = False
+                elif l[i] <= tp:
+                    trades.append({"fecha": dt_ent, "tipo": "SWING_V2_VENTA", "res": "TP", "r": ratio_tp}); en_op = False
+            continue
+
+        if semanas[i] == sem_ult or d_sem[i] not in (3, 4) or d_act in dias_bloqueo:
+            continue
+
+        if filtrar_noticias:
+            p_mes = date(d_act.year, d_act.month, 1)
+            p_viernes = p_mes + timedelta(days=(4 - p_mes.weekday()) % 7)
+            if (p_viernes - timedelta(days=2)) <= d_act <= p_viernes or (10 <= d_act.day <= 15):
+                continue
+
+        if not (25.0 <= rsi[i] <= 70.0):
+            continue
+
+        sesgo_alcista = (c[i] > q_open[i]) and (c[i] > ema200[i])
+        sesgo_bajista = (c[i] < q_open[i]) and (c[i] < ema200[i])
+
+        if sesgo_alcista and c[i-1] <= poc[i] and c[i] > poc[i] and c[i] > vwap_s[i] and cvd_s[i] > cvd_s[i-3]:
+            sl_c = min(l[i], l[i-1]) - (0.5 * atr24[i])
+            riesgo = c[i] - sl_c
+            if riesgo >= 8 * tick:
+                en_op, dir_op, ent, sl, tp = True, "COMPRA", c[i], sl_c, c[i] + (ratio_tp * riesgo)
+                dt_ent, sem_ult = dt_act.strftime("%Y-%m-%d %H:%M"), semanas[i]
+
+        elif sesgo_bajista and c[i-1] >= poc[i] and c[i] < poc[i] and c[i] < vwap_s[i] and cvd_s[i] < cvd_s[i-3]:
+            sl_c = max(h[i], h[i-1]) + (0.5 * atr24[i])
+            riesgo = sl_c - c[i]
+            if riesgo >= 8 * tick:
+                en_op, dir_op, ent, sl, tp = True, "VENTA", c[i], sl_c, c[i] - (ratio_tp * riesgo)
+                dt_ent, sem_ult = dt_act.strftime("%Y-%m-%d %H:%M"), semanas[i]
 
     return trades
 

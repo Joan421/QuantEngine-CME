@@ -10,8 +10,13 @@ from src.motor_backtest import (
     simular_semanal_extremo,
     simular_ruptura_bajista_vwap_15m,
     simular_swing_poc_vwap_cvd_1h,
+    simular_swing_poc_vwap_cvd_v2,
 )
 from src.kalman_arbitrage import ejecutar_kalman_pairs_es_nq
+from src.vencimiento_trimestral import (
+    simular_vencimiento_trimestral_ui,
+    simular_absorcion_panico_compras_ui,
+)
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
     obtener_trades_vwap_15m_es,
@@ -27,8 +32,8 @@ def ruta_datos(simbolo):
     return ruta_local if os.path.exists(ruta_local) else rf"data/{simbolo}_sample.parquet"
 
 mapa_archivos = {
-    "NQ (Nasdaq-100)": (ruta_datos("NQ"), 0.25),
     "ES (S&P 500)": (ruta_datos("ES"), 0.25),
+    "NQ (Nasdaq-100)": (ruta_datos("NQ"), 0.25),
     "YM (Dow Jones)": (ruta_datos("YM"), 1.0),
 }
 
@@ -37,15 +42,22 @@ with st.sidebar:
     estrategia = st.selectbox(
         "Modo de Simulación / Estrategia",
         [
+            "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
+            "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
+            "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
             "🏛️ Fondo Multi-Estrategia ($100k | Kalman + Risk Parity)",
             "🎲 Auditoría Estadística (Monte Carlo 1,000 Sims + Estrés Spread)",
             "🔬 Arbitraje Estadístico — Filtro de Kalman 2D (ES / NQ)",
-            "Swing 1H: POC Semanal + VWAP + CVD (70% WR)",
+            "Swing 1H v1.0: POC Semanal + VWAP + CVD (70% WR)",
             "Ruptura Bajista VWAP 15m (Solo Ventas, 2 Velas)",
             "ORB 15m NY + VWAP (Alta Frecuencia)",
             "Reversión Máximo Semanal Anterior (ES)",
         ],
     )
+
+    solo_compras, solo_mitad_semana = False, False
+    nivel_vencimiento = "3_Pullback_VWAP_Semanal_Vol"
+    ratio_swing_v2, filtrar_noticias_v2 = 1.5, True
 
     if "Fondo Multi-Estrategia" in estrategia:
         st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
@@ -64,17 +76,31 @@ with st.sidebar:
         anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
     else:
-        activo = st.selectbox("Índice Futuro CME", ["NQ (Nasdaq-100)", "ES (S&P 500)", "YM (Dow Jones)"])
-        solo_compras = st.checkbox("Filtrar solo Compras", value=("Swing" in estrategia))
-        solo_mitad_semana = st.checkbox("Solo Mitad de Semana (Mié-Jue)", value=("Swing" in estrategia))
-        anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2022 if "Swing" in estrategia else 2020)
+        activo = st.selectbox("Índice Futuro CME", ["ES (S&P 500)", "NQ (Nasdaq-100)", "YM (Dow Jones)"])
+        if "v2.0 Élite" in estrategia:
+            st.info("Habilita Compras o Ventas según Apertura Trimestral + EMA 200, filtra RSI (25-70) y cierra antes del vencimiento.")
+            ratio_swing_v2 = st.selectbox("Ratio Riesgo/Beneficio (TP)", [1.5, 1.0, 2.0], index=0)
+            filtrar_noticias_v2 = st.checkbox("Evitar semanas de NFP y CPI (Inflación)", value=True)
+            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+        elif "Vencimiento Trimestral" in estrategia:
+            st.info("Compra Lun-Mié de la semana de vencimiento y cierra obligatorio el Jueves 16:00 NY (SL 2.5 ATR).")
+            nivel_vencimiento = st.selectbox(
+                "Nivel Institucional de Entrada",
+                ["3_Pullback_VWAP_Semanal_Vol", "1_Confluencia_POC_y_CVD", "4_Barrido_Minimo_Semanal_CVD", "2_Rebote_EMA200_y_RSI"]
+            )
+            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
+        elif "Absorción Pánico" in estrategia:
+            st.info("Compra Lun-Mié cuando hay alta volatilidad (ATR > 1.3x) + absorción en VWAP Semanal (Cierre Jueves).")
+            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
+        else:
+            solo_compras = st.checkbox("Filtrar solo Compras", value=("Swing" in estrategia))
+            solo_mitad_semana = st.checkbox("Solo Mitad de Semana (Mié-Jue)", value=("Swing" in estrategia))
+            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2022 if "Swing" in estrategia else 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
 
 @st.cache_data
 def obtener_df(path):
     return cargar_datos_cme(path)
-
-# ================= MODO 1: FONDO MULTI-ESTRATEGIA CON KALMAN =================
 if "Fondo Multi-Estrategia" in estrategia:
     with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -149,7 +175,6 @@ if "Fondo Multi-Estrategia" in estrategia:
         resumen_mesas["Win_Rate_%"] = ((resumen_mesas["Ganadas_TP"] / resumen_mesas["Operaciones"]) * 100).round(2)
         st.dataframe(resumen_mesas, use_container_width=True)
 
-# ================= MODO 2: AUDITORÍA MONTE CARLO Y ESTRÉS DE SPREAD =================
 elif "Auditoría Estadística" in estrategia:
     with st.spinner(f"Ejecutando {n_sims} simulaciones de Monte Carlo y pruebas de estrés de Bid-Ask Spread..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -189,12 +214,20 @@ elif "Auditoría Estadística" in estrategia:
         fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
         st.plotly_chart(fig_hist, use_container_width=True)
 
-# ================= MODO 3: SIMULACIÓN INDIVIDUAL POR ESTRATEGIA =================
 else:
-    with st.spinner("Procesando datos con Polars / Kalman..."):
-        if "Kalman" in estrategia:
+    with st.spinner("Procesando datos con Polars..."):
+        if "v2.0 Élite" in estrategia:
+            ruta, tick = mapa_archivos[activo]
+            trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
+        elif "Absorción Pánico" in estrategia:
+            ruta, tick = mapa_archivos[activo]
+            trades = simular_absorcion_panico_compras_ui(ruta, tick, anio_inicio)
+        elif "Vencimiento Trimestral" in estrategia:
+            ruta, tick = mapa_archivos[activo]
+            trades = simular_vencimiento_trimestral_ui(ruta, tick, anio_inicio, nivel_vencimiento)
+        elif "Kalman" in estrategia:
             trades = ejecutar_kalman_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio, umbral_z)
-        elif "Swing" in estrategia:
+        elif "Swing 1H v1.0" in estrategia:
             ruta, tick = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_1h(ruta, tick, anio_inicio, solo_compras, solo_mitad_semana)
         elif "VWAP 15m" in estrategia:
@@ -226,14 +259,9 @@ else:
 
         buffer_excel = io.BytesIO()
         df_resumen = pd.DataFrame([{
-            "Activo": activo,
-            "Estrategia": estrategia,
-            "Anio_Inicio": anio_inicio,
-            "Total_Operaciones": tot,
-            "Ganadas_TP": ganadas,
-            "Perdidas_SL": perdidas,
-            "Win_Rate_Pct": round(win_rate, 2),
-            "Resultado_Neto_USD": round(pnl_total, 2),
+            "Activo": activo, "Estrategia": estrategia, "Anio_Inicio": anio_inicio,
+            "Total_Operaciones": tot, "Ganadas_TP": ganadas, "Perdidas_SL": perdidas,
+            "Win_Rate_Pct": round(win_rate, 2), "Resultado_Neto_USD": round(pnl_total, 2),
         }])
 
         with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
@@ -243,8 +271,7 @@ else:
         col_btn1, col_btn2 = st.columns(2)
         with col_btn1:
             if st.button("💾 Guardar Experimento en Base de Datos SQL"):
-                nombre_est = f"{estrategia} {'(Solo Compras)' if solo_compras else ''}".strip()
-                sim_id = guardar_simulacion(activo, nombre_est, anio_inicio, trades, riesgo_usd)
+                sim_id = guardar_simulacion(activo, estrategia, anio_inicio, trades, riesgo_usd)
                 st.success(f"¡Experimento #{sim_id} y sus {tot} operaciones guardados en quant_cme.db!")
 
         with col_btn2:
@@ -255,22 +282,13 @@ else:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-        fig = px.line(
-            df_res, x="fecha", y="capital_acumulado",
-            title=f"Curva de Equidad Acumulada — {activo} ({estrategia})",
-            labels={"fecha": "Fecha", "capital_acumulado": "Ganancia / Pérdida Neta ($ USD)"},
-        )
+        fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Acumulada — {activo} ({estrategia})")
         st.plotly_chart(fig, use_container_width=True)
-
-        st.subheader("📋 Registro Auditado de Últimas 15 Operaciones")
         st.dataframe(df_res.tail(15), use_container_width=True)
 
         st.subheader("🗄️ Historial de Experimentos Guardados (Base de Datos SQL)")
         historial_sql = obtener_historial_simulaciones()
         if historial_sql:
             st.dataframe(pd.DataFrame(historial_sql), use_container_width=True)
-        else:
-            st.info("Aún no has guardado simulaciones. Haz clic en el botón de guardar para registrar este experimento en SQL.")
     else:
-        st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
-
+    	st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
