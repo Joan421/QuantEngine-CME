@@ -238,7 +238,7 @@ else:
 
         with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
             df_resumen.to_excel(writer, sheet_name="Resumen_Ejecutivo", index=False)
-            df_res.to_excel(writer, sheet_name="Detalle_Operaciones", index=False)
+            df_res.drop(columns=["dt"], errors="ignore").to_excel(writer, sheet_name="Detalle_Operaciones", index=False)
 
         col_btn1, col_btn2 = st.columns(2)
         with col_btn1:
