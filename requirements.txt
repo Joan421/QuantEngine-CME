@@ -3,6 +3,8 @@ numpy
 pandas
 streamlit
 plotly
-openpyxl
 fastapi
 uvicorn
+openpyxl
+pytest
+tzdata

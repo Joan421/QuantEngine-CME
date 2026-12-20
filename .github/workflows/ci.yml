@@ -27,4 +27,4 @@ jobs:
 
       - name: Ejecutar suite de pruebas unitarias cuantitativas
         run: |
-          pytest -v
+          python -m pytest -v
