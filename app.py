@@ -8,20 +8,19 @@ from src.motor_backtest import (
     cargar_datos_cme,
     simular_orb_15m,
     simular_semanal_extremo,
-    simular_pairs_trading_es_nq,
     simular_ruptura_bajista_vwap_15m,
     simular_swing_poc_vwap_cvd_1h,
 )
+from src.kalman_arbitrage import ejecutar_kalman_pairs_es_nq
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
     obtener_trades_vwap_15m_es,
-    obtener_trades_pairs_es_nq,
 )
 from src.database import guardar_simulacion, obtener_historial_simulaciones
 
-st.set_page_config(page_title="CME Quant Backtest Engine", layout="wide")
-st.title("📊 Motor Cuantitativo & Fondo Multi-Estrategia — Futuros CME")
-st.markdown("Arquitectura modular con **Polars**, **Paridad de Riesgo**, **Streamlit** y persistencia en **SQL**.")
+st.set_page_config(page_title="CME Quant Backtest & Risk Engine", layout="wide")
+st.title("📊 Motor Cuantitativo, Kalman Filter & Auditoría Monte Carlo — Futuros CME")
+st.markdown("Arquitectura institucional con **Polars**, **Filtro de Kalman**, **Risk Parity**, **Monte Carlo** y persistencia en **SQL**.")
 
 def ruta_datos(simbolo):
     ruta_local = rf"C:\Datos_Futuros\{simbolo}_1m.parquet"
@@ -38,87 +37,73 @@ with st.sidebar:
     estrategia = st.selectbox(
         "Modo de Simulación / Estrategia",
         [
-            "🏛️ Fondo Multi-Estrategia ($100k | Risk Parity 2.5x)",
+            "🏛️ Fondo Multi-Estrategia ($100k | Kalman + Risk Parity)",
+            "🎲 Auditoría Estadística (Monte Carlo 1,000 Sims + Estrés Spread)",
+            "🔬 Arbitraje Estadístico — Filtro de Kalman 2D (ES / NQ)",
             "Swing 1H: POC Semanal + VWAP + CVD (70% WR)",
             "Ruptura Bajista VWAP 15m (Solo Ventas, 2 Velas)",
             "ORB 15m NY + VWAP (Alta Frecuencia)",
             "Reversión Máximo Semanal Anterior (ES)",
-            "Arbitraje Estadístico / Pairs Breakout (ES / NQ)",
         ],
     )
 
     if "Fondo Multi-Estrategia" in estrategia:
-        st.info("Portafolio combinado de 3 mesas descorrelacionadas con Volatility Targeting y cortafuegos.")
-        capital_inicial = st.number_input("Capital Inicial del Fondo ($ USD)", min_value=10000, max_value=10000000, value=100000, step=10000)
+        st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
+        capital_inicial = st.number_input("Capital Inicial ($ USD)", min_value=10000, max_value=10000000, value=100000, step=10000)
         escala_riesgo = st.slider("Escalado de Riesgo (Risk Scaling)", 1.0, 3.0, 2.5, 0.5)
         anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
-    elif "Arbitraje" in estrategia:
-        activo = "ES / NQ (Spread)"
-        st.info("Par correlacionado: S&P 500 (ES) vs. Nasdaq-100 (NQ)")
-        ventana = st.slider("Ventana móvil (velas 15m)", 20, 120, 40)
-        umbral_z = st.slider("Umbral Z-Score (Desviaciones)", 1.5, 3.5, 2.0, 0.5)
-        solo_compras, solo_mitad_semana = False, False
-        anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+    elif "Auditoría Estadística" in estrategia:
+        st.info("Simulación Bootstrap de 1,000 escenarios y penalización de Bid-Ask Spread.")
+        n_sims = st.slider("Iteraciones Monte Carlo", 200, 2000, 1000, 200)
+        friccion_spread = st.slider("Penalización Bid-Ask Spread + Slippage (en R)", 0.03, 0.15, 0.06, 0.01)
+        anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
+    elif "Kalman" in estrategia:
+        activo = "ES / NQ (Kalman State-Space)"
+        st.info("Hedge Ratio (Beta) dinámico congelado al entrar para evitar sesgo de adaptación.")
+        umbral_z = st.slider("Umbral Z-Score de Innovación", 1.5, 3.0, 2.0, 0.25)
+        anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
     else:
         activo = st.selectbox("Índice Futuro CME", ["NQ (Nasdaq-100)", "ES (S&P 500)", "YM (Dow Jones)"])
-        if "Swing" in estrategia:
-            solo_compras = st.checkbox("Filtrar solo Compras (70.18% WR en NQ)", value=True)
-            solo_mitad_semana = st.checkbox("Solo Mitad de Semana (Miércoles y Jueves)", value=True)
-        elif "ORB" in estrategia:
-            solo_compras = st.checkbox("Filtrar solo Compras (en ORB 15m)", value=False)
-            solo_mitad_semana = False
-        else:
-            solo_compras, solo_mitad_semana = False, False
-        anio_default = 2022 if "Swing" in estrategia else 2020
-        anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, anio_default)
+        solo_compras = st.checkbox("Filtrar solo Compras", value=("Swing" in estrategia))
+        solo_mitad_semana = st.checkbox("Solo Mitad de Semana (Mié-Jue)", value=("Swing" in estrategia))
+        anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2022 if "Swing" in estrategia else 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
 
 @st.cache_data
 def obtener_df(path):
     return cargar_datos_cme(path)
 
-# ================= MODO 1: FONDO INSTITUCIONAL MULTI-ESTRATEGIA ($100K) =================
+# ================= MODO 1: FONDO MULTI-ESTRATEGIA CON KALMAN =================
 if "Fondo Multi-Estrategia" in estrategia:
-    with st.spinner("Ejecutando motor institucional de Paridad de Riesgo sobre las 3 mesas..."):
+    with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
         t2 = obtener_trades_vwap_15m_es(ruta_datos("ES"), anio_inicio)
-        t3 = obtener_trades_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio)
+        t3 = ejecutar_kalman_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio)
         todos = sorted(t1 + t2 + t3, key=lambda x: x["dt"])
 
-        capital = float(capital_inicial)
-        pico = capital
-        friccion_r = 0.03
+        capital, pico, friccion_r = float(capital_inicial), float(capital_inicial), 0.03
         factor_escala = escala_riesgo / 2.5
-
         pesos_riesgo = {
             "1_Swing_POC_VWAP_CVD_NQ": 0.0300 * factor_escala,
             "2_Intradia_VWAP_15m_ES": 0.0200 * factor_escala,
-            "3_Pairs_Breakout_ES_NQ": 0.0050 * factor_escala,
+            "3_Kalman_Filter_ES_NQ": 0.0150 * factor_escala,
         }
 
-        registro_fondo = []
-        retornos_pct = []
-        dia_act = None
-        pnl_dia_pct = 0.0
-        bloqueadas = 0
+        registro_fondo, retornos_pct = [], []
+        dia_act, pnl_dia_pct = None, 0.0
 
         for tr in todos:
             dia_tr = tr["dt"].date()
             if dia_tr != dia_act:
-                dia_act = dia_tr
-                pnl_dia_pct = 0.0
-
+                dia_act, pnl_dia_pct = dia_tr, 0.0
             if pnl_dia_pct <= -0.035:
-                bloqueadas += 1
                 continue
 
             dd_actual = (pico - capital) / pico
             factor_dd = 0.5 if dd_actual > 0.08 else 1.0
-
             mesa = tr["estrategia"]
-            riesgo_usd_op = capital * pesos_riesgo[mesa] * tr["vol_ratio"] * factor_dd
-            pnl_usd = riesgo_usd_op * (tr["r"] - friccion_r)
+            pnl_usd = (capital * pesos_riesgo[mesa] * tr["vol_ratio"] * factor_dd) * (tr["r"] - friccion_r)
 
             cap_prev = capital
             capital += pnl_usd
@@ -137,16 +122,13 @@ if "Fondo Multi-Estrategia" in estrategia:
 
     if registro_fondo:
         df_fondo = pd.DataFrame(registro_fondo)
-        arr_ret = np.array(retornos_pct)
-        arr_cap = df_fondo["capital"].to_numpy()
+        arr_ret, arr_cap = np.array(retornos_pct), df_fondo["capital"].to_numpy()
         anios_sim = max((pd.to_datetime(df_fondo["fecha"].iloc[-1]) - pd.to_datetime(df_fondo["fecha"].iloc[0])).days / 365.25, 0.5)
-
         ret_total = ((capital - capital_inicial) / capital_inicial) * 100.0
         cagr = (((capital / capital_inicial) ** (1.0 / anios_sim)) - 1.0) * 100.0
         sharpe = (np.mean(arr_ret) / np.std(arr_ret)) * np.sqrt(len(df_fondo) / anios_sim) if np.std(arr_ret) > 0 else 0.0
         max_dd = float(np.max((np.maximum.accumulate(arr_cap) - arr_cap) / np.maximum.accumulate(arr_cap))) * 100.0
-        tot_tp = int((df_fondo["res"] == "TP").sum())
-        wr_global = (tot_tp / len(df_fondo)) * 100.0
+        wr_global = (int((df_fondo["res"] == "TP").sum()) / len(df_fondo)) * 100.0
 
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Capital Final", f"${capital:,.2f}", f"{ret_total:+.2f}%")
@@ -155,14 +137,9 @@ if "Fondo Multi-Estrategia" in estrategia:
         c4.metric("Max Drawdown", f"-{max_dd:.2f}%")
         c5.metric("Win Rate Global", f"{wr_global:.2f}%", f"{len(df_fondo)} ops")
 
-        fig_fondo = px.line(
-            df_fondo, x="fecha", y="capital",
-            title=f"Curva Institucional del Fondo Multi-Estrategia (Capital Inicial: ${capital_inicial:,.0f} USD)",
-            labels={"fecha": "Fecha", "capital": "Balance del Fondo ($ USD)"},
-        )
+        fig_fondo = px.line(df_fondo, x="fecha", y="capital", title="Curva Institucional del Fondo Multi-Estrategia (Con Filtro de Kalman 2D)")
         st.plotly_chart(fig_fondo, use_container_width=True)
 
-        st.subheader("📊 Desglose por Mesa Cuantitativa")
         resumen_mesas = df_fondo.groupby("mesa").agg(
             Operaciones=("res", "count"),
             Ganadas_TP=("res", lambda s: (s == "TP").sum()),
@@ -172,35 +149,63 @@ if "Fondo Multi-Estrategia" in estrategia:
         resumen_mesas["Win_Rate_%"] = ((resumen_mesas["Ganadas_TP"] / resumen_mesas["Operaciones"]) * 100).round(2)
         st.dataframe(resumen_mesas, use_container_width=True)
 
-        st.subheader("📋 Últimas 15 Operaciones Ejecutadas en el Fondo")
-        st.dataframe(df_fondo.tail(15), use_container_width=True)
-    else:
-        st.warning("No hay suficientes datos en el rango seleccionado para simular el portafolio.")
+# ================= MODO 2: AUDITORÍA MONTE CARLO Y ESTRÉS DE SPREAD =================
+elif "Auditoría Estadística" in estrategia:
+    with st.spinner(f"Ejecutando {n_sims} simulaciones de Monte Carlo y pruebas de estrés de Bid-Ask Spread..."):
+        t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
+        t2 = obtener_trades_vwap_15m_es(ruta_datos("ES"), anio_inicio)
+        t3 = ejecutar_kalman_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio)
+        todos = sorted(t1 + t2 + t3, key=lambda x: x["dt"])
 
-# ================= MODO 2: SIMULACIÓN INDIVIDUAL POR ESTRATEGIA =================
+        pesos_riesgo = {"1_Swing_POC_VWAP_CVD_NQ": 0.0300, "2_Intradia_VWAP_15m_ES": 0.0200, "3_Kalman_Filter_ES_NQ": 0.0150}
+        retornos_base = np.array([pesos_riesgo[tr["estrategia"]] * tr["vol_ratio"] * (tr["r"] - friccion_spread) for tr in todos])
+
+        rng = np.random.default_rng(seed=42)
+        cap_finales = np.zeros(n_sims)
+        max_dds = np.zeros(n_sims)
+        trayectorias_muestra = {}
+
+        for s in range(n_sims):
+            boot = rng.choice(retornos_base, size=len(retornos_base), replace=True)
+            curva = 100000.0 * np.cumprod(1.0 + boot)
+            cap_finales[s] = curva[-1]
+            picos = np.maximum.accumulate(curva)
+            max_dds[s] = np.max((picos - curva) / picos) * 100.0
+            if s < 25:
+                trayectorias_muestra[f"Sim_{s+1}"] = curva
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Mediana Capital Final (P50)", f"${np.median(cap_finales):,.2f}")
+        c2.metric("Peor Escenario Realista (P5)", f"${np.percentile(cap_finales, 5):,.2f}")
+        c3.metric("Max Drawdown Peor Caso (P95)", f"-{np.percentile(max_dds, 95):.2f}%")
+        c4.metric("Probabilidad de Pérdida", f"{np.mean(cap_finales < 100000.0)*100:.2f}%")
+
+        df_tray = pd.DataFrame(trayectorias_muestra)
+        fig_mc = px.line(df_tray, title=f"Abanico de Trayectorias Monte Carlo Bootstrap (Fricción Spread: {friccion_spread:.2f}R)")
+        fig_mc.update_layout(showlegend=False, xaxis_title="Número de Operación", yaxis_title="Capital ($ USD)")
+        st.plotly_chart(fig_mc, use_container_width=True)
+
+        fig_hist = px.histogram(cap_finales, nbins=40, title="Distribución de Capital Final tras 1,000 Escenarios Aleatorios")
+        fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
+        st.plotly_chart(fig_hist, use_container_width=True)
+
+# ================= MODO 3: SIMULACIÓN INDIVIDUAL POR ESTRATEGIA =================
 else:
-    with st.spinner("Procesando millones de registros con Polars..."):
-        if "Arbitraje" in estrategia:
-            trades = simular_pairs_trading_es_nq(
-                mapa_archivos["ES (S&P 500)"][0],
-                mapa_archivos["NQ (Nasdaq-100)"][0],
-                anio_inicio, ventana, umbral_z,
-            )
+    with st.spinner("Procesando datos con Polars / Kalman..."):
+        if "Kalman" in estrategia:
+            trades = ejecutar_kalman_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio, umbral_z)
         elif "Swing" in estrategia:
             ruta, tick = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_1h(ruta, tick, anio_inicio, solo_compras, solo_mitad_semana)
         elif "VWAP 15m" in estrategia:
             ruta, tick = mapa_archivos[activo]
-            df_datos = obtener_df(ruta)
-            trades = simular_ruptura_bajista_vwap_15m(df_datos, tick, anio_inicio)
+            trades = simular_ruptura_bajista_vwap_15m(obtener_df(ruta), tick, anio_inicio)
         elif "ORB" in estrategia:
             ruta, tick = mapa_archivos[activo]
-            df_datos = obtener_df(ruta)
-            trades = simular_orb_15m(df_datos, tick, anio_inicio, solo_compras)
+            trades = simular_orb_15m(obtener_df(ruta), tick, anio_inicio, solo_compras)
         else:
             ruta, tick = mapa_archivos[activo]
-            df_datos = obtener_df(ruta)
-            trades = simular_semanal_extremo(df_datos, tick, anio_inicio)
+            trades = simular_semanal_extremo(obtener_df(ruta), tick, anio_inicio)
 
     if trades:
         df_res = pd.DataFrame(trades)
