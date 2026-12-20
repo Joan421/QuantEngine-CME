@@ -1,0 +1,8 @@
+polars
+numpy
+pandas
+streamlit
+plotly
+openpyxl
+fastapi
+uvicorn
