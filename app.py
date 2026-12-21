@@ -1,3 +1,4 @@
+# ================= SECCIÓN 1: IMPORTS, BARRA LATERAL Y MODOS 1-2 =================
 import os
 import io
 import numpy as np
@@ -17,6 +18,7 @@ from src.vencimiento_trimestral import (
     simular_vencimiento_trimestral_ui,
     simular_absorcion_panico_compras_ui,
 )
+from src.lunes_viernes_colchon import simular_lunes_viernes_colchon_ui
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
     obtener_trades_vwap_15m_es,
@@ -32,8 +34,8 @@ def ruta_datos(simbolo):
     return ruta_local if os.path.exists(ruta_local) else rf"data/{simbolo}_sample.parquet"
 
 mapa_archivos = {
-    "ES (S&P 500)": (ruta_datos("ES"), 0.25),
     "NQ (Nasdaq-100)": (ruta_datos("NQ"), 0.25),
+    "ES (S&P 500)": (ruta_datos("ES"), 0.25),
     "YM (Dow Jones)": (ruta_datos("YM"), 1.0),
 }
 
@@ -42,6 +44,7 @@ with st.sidebar:
     estrategia = st.selectbox(
         "Modo de Simulación / Estrategia",
         [
+            "🗓️ Lunes -> Viernes con Filtro de Colchón (SL Mínimo Lunes)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -58,6 +61,7 @@ with st.sidebar:
     solo_compras, solo_mitad_semana = False, False
     nivel_vencimiento = "3_Pullback_VWAP_Semanal_Vol"
     ratio_swing_v2, filtrar_noticias_v2 = 1.5, True
+    umbral_colchon = 1.50
 
     if "Fondo Multi-Estrategia" in estrategia:
         st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
@@ -76,8 +80,12 @@ with st.sidebar:
         anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
     else:
-        activo = st.selectbox("Índice Futuro CME", ["ES (S&P 500)", "NQ (Nasdaq-100)", "YM (Dow Jones)"])
-        if "v2.0 Élite" in estrategia:
+        activo = st.selectbox("Índice Futuro CME", ["NQ (Nasdaq-100)", "ES (S&P 500)", "YM (Dow Jones)"])
+        if "Filtro de Colchón" in estrategia:
+            st.info("Compra apertura Lunes. Si al cierre del Lunes el colchón < umbral ATR, sale; si no, SL 1 tick bajo mínimo Lunes hasta Viernes.")
+            umbral_colchon = st.slider("Umbral Colchón Mínimo Lunes (en ATR)", 0.50, 2.50, 1.50, 0.25)
+            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+        elif "v2.0 Élite" in estrategia:
             st.info("Habilita Compras o Ventas según Apertura Trimestral + EMA 200, filtra RSI (25-70) y cierra antes del vencimiento.")
             ratio_swing_v2 = st.selectbox("Ratio Riesgo/Beneficio (TP)", [1.5, 1.0, 2.0], index=0)
             filtrar_noticias_v2 = st.checkbox("Evitar semanas de NFP y CPI (Inflación)", value=True)
@@ -101,6 +109,8 @@ with st.sidebar:
 @st.cache_data
 def obtener_df(path):
     return cargar_datos_cme(path)
+# ================= FIN SECCIÓN 1 =================
+# ================= SECCIÓN 2: EJECUCIÓN DE MODELOS, GRÁFICOS, EXCEL Y SQL =================
 if "Fondo Multi-Estrategia" in estrategia:
     with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -216,7 +226,10 @@ elif "Auditoría Estadística" in estrategia:
 
 else:
     with st.spinner("Procesando datos con Polars..."):
-        if "v2.0 Élite" in estrategia:
+        if "Filtro de Colchón" in estrategia:
+            ruta, tick = mapa_archivos[activo]
+            trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon)
+        elif "v2.0 Élite" in estrategia:
             ruta, tick = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
         elif "Absorción Pánico" in estrategia:
@@ -282,6 +295,7 @@ else:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
+# ================= SECCIÓN 3: GRÁFICOS, TABLA AUDITADA Y SQL =================
         fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Acumulada — {activo} ({estrategia})")
         st.plotly_chart(fig, use_container_width=True)
         st.dataframe(df_res.tail(15), use_container_width=True)
@@ -290,5 +304,8 @@ else:
         historial_sql = obtener_historial_simulaciones()
         if historial_sql:
             st.dataframe(pd.DataFrame(historial_sql), use_container_width=True)
-        else:
-    	    st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
+    else:
+        st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
+# ================= FIN SECCIÓN 3 =================
+
+
