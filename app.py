@@ -290,5 +290,5 @@ else:
         historial_sql = obtener_historial_simulaciones()
         if historial_sql:
             st.dataframe(pd.DataFrame(historial_sql), use_container_width=True)
-    else:
-    	st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
+        else:
+    	    st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
