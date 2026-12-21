@@ -41,7 +41,7 @@ def simular_lunes_viernes_colchon_ui(ruta_parquet: str, tick: float, anio_inicio
         if len(sub) < 40:
             continue
 
-        o, l, c = sub["open"].to_numpy(), sub["low"].to_numpy(), sub["close"].to_numpy()
+        o, h, l, c = sub["open"].to_numpy(), sub["high"].to_numpy(), sub["low"].to_numpy(), sub["close"].to_numpy()
         atr24, d_sem = sub["atr24"].to_numpy(), sub["dia_sem"].to_numpy()
         dias, dts = sub["dia_op"].to_list(), sub["ny_dt"].to_list()
 
@@ -58,20 +58,32 @@ def simular_lunes_viernes_colchon_ui(ruta_parquet: str, tick: float, anio_inicio
         cierre_l = c[idx_lunes[-1]]
         atr_l = max(atr24[idx_lunes[-1]], tick)
 
-        # Filtro de Colchón al cierre del lunes (< 1.50 ATR -> cerrar temprano)
+        # 1. Filtro de Colchón al cierre del lunes (< umbral ATR -> cerrar temprano)
         if (cierre_l - min_l) / atr_l < umbral_colchon_atr:
             r_val = round(float((cierre_l - ent) / atr_l), 2)
             trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_SALIDA_LUNES", "res": "TP" if r_val > 0 else "SL", "r": r_val})
             continue
 
-        sl_l = min_l - tick
+        # 2. Protección dinámica: inicia 1 tick bajo mínimo lunes y sube a Breakeven (+1 tick) al alcanzar +1.5 ATR
+        sl_actual = min_l - tick
+        be_activado = False
         salio = False
+
         for i in range(idx_lunes[-1] + 1, len(sub)):
-            if l[i] <= sl_l:
-                r_val = round(float((sl_l - ent) / atr_l), 2)
-                trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_SL_MIN_LUNES", "res": "SL", "r": r_val})
+            if l[i] <= sl_actual:
+                r_val = round(float((sl_actual - ent) / atr_l), 2)
+                if be_activado:
+                    trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_BREAKEVEN", "res": "TP", "r": r_val})
+                else:
+                    trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_SL_MIN_LUNES", "res": "SL", "r": r_val})
                 salio = True
                 break
+
+            # Activar Breakeven si el precio alcanza +1.5 ATR de ganancia abierta
+            if not be_activado and (h[i] - ent) >= (1.5 * atr_l):
+                sl_actual = ent + tick
+                be_activado = True
+
             if dias[i] in jueves_trim and dts[i].hour >= 16:
                 r_val = round(float((c[i] - ent) / atr_l), 2)
                 trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_CIERRE_TRIM", "res": "TP" if r_val > 0 else "SL", "r": r_val})
