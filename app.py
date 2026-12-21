@@ -1,4 +1,4 @@
-# ================= SECCIÓN 1: IMPORTS, BARRA LATERAL Y MODOS 1-2 =================
+# ================= SECCIÓN 1: IMPORTS Y CONFIGURACIÓN DE BARRA LATERAL =================
 import os
 import io
 import numpy as np
@@ -34,9 +34,9 @@ def ruta_datos(simbolo):
     return ruta_local if os.path.exists(ruta_local) else rf"data/{simbolo}_sample.parquet"
 
 mapa_archivos = {
-    "NQ (Nasdaq-100)": (ruta_datos("NQ"), 0.25),
-    "ES (S&P 500)": (ruta_datos("ES"), 0.25),
-    "YM (Dow Jones)": (ruta_datos("YM"), 1.0),
+    "NNQ / NQ (E-nano Nasdaq-100 | $0.20/pt)": (ruta_datos("NQ"), 0.25, 0.20),
+    "NES / ES (E-nano S&P 500 | $0.50/pt)": (ruta_datos("ES"), 0.25, 0.50),
+    "NDOW / YM (E-nano Dow Jones | $0.05/pt)": (ruta_datos("YM"), 1.0, 0.05),
 }
 
 with st.sidebar:
@@ -44,7 +44,7 @@ with st.sidebar:
     estrategia = st.selectbox(
         "Modo de Simulación / Estrategia",
         [
-            "🗓️ Lunes -> Viernes con Filtro de Colchón (SL Mínimo Lunes)",
+            "🗓️ Lunes -> Viernes E-nano NinjaTrader (Colchón 1.5 ATR + BE)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -61,7 +61,7 @@ with st.sidebar:
     solo_compras, solo_mitad_semana = False, False
     nivel_vencimiento = "3_Pullback_VWAP_Semanal_Vol"
     ratio_swing_v2, filtrar_noticias_v2 = 1.5, True
-    umbral_colchon = 1.50
+    umbral_colchon, n_contratos, comision_nt, slippage_nt = 1.50, 1, 0.44, 2
 
     if "Fondo Multi-Estrategia" in estrategia:
         st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
@@ -80,16 +80,21 @@ with st.sidebar:
         anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
     else:
-        activo = st.selectbox("Índice Futuro CME", ["NQ (Nasdaq-100)", "ES (S&P 500)", "YM (Dow Jones)"])
-        if "Filtro de Colchón" in estrategia:
-            st.info("Compra apertura Lunes. Si al cierre del Lunes el colchón < umbral ATR, sale; si no, SL 1 tick bajo mínimo Lunes hasta Viernes.")
+        activo = st.selectbox("Índice Futuro E-nano CME", ["NNQ / NQ (E-nano Nasdaq-100 | $0.20/pt)", "NES / ES (E-nano S&P 500 | $0.50/pt)", "NDOW / YM (E-nano Dow Jones | $0.05/pt)"])
+        if "E-nano NinjaTrader" in estrategia:
+            st.info("Simula ejecución real en NinjaTrader con contratos E-nano, comisiones RT y Bid-Ask Spread.")
+            n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
+            comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
+            slippage_nt = st.slider("Spread + Slippage (en Ticks ida/vuelta)", 0, 6, 2)
             umbral_colchon = st.slider("Umbral Colchón Mínimo Lunes (en ATR)", 0.50, 2.50, 1.50, 0.25)
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+            riesgo_usd = 10
         elif "v2.0 Élite" in estrategia:
             st.info("Habilita Compras o Ventas según Apertura Trimestral + EMA 200, filtra RSI (25-70) y cierra antes del vencimiento.")
             ratio_swing_v2 = st.selectbox("Ratio Riesgo/Beneficio (TP)", [1.5, 1.0, 2.0], index=0)
             filtrar_noticias_v2 = st.checkbox("Evitar semanas de NFP y CPI (Inflación)", value=True)
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+            riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
         elif "Vencimiento Trimestral" in estrategia:
             st.info("Compra Lun-Mié de la semana de vencimiento y cierra obligatorio el Jueves 16:00 NY (SL 2.5 ATR).")
             nivel_vencimiento = st.selectbox(
@@ -97,20 +102,22 @@ with st.sidebar:
                 ["3_Pullback_VWAP_Semanal_Vol", "1_Confluencia_POC_y_CVD", "4_Barrido_Minimo_Semanal_CVD", "2_Rebote_EMA200_y_RSI"]
             )
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
+            riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
         elif "Absorción Pánico" in estrategia:
             st.info("Compra Lun-Mié cuando hay alta volatilidad (ATR > 1.3x) + absorción en VWAP Semanal (Cierre Jueves).")
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
+            riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
         else:
             solo_compras = st.checkbox("Filtrar solo Compras", value=("Swing" in estrategia))
             solo_mitad_semana = st.checkbox("Solo Mitad de Semana (Mié-Jue)", value=("Swing" in estrategia))
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2022 if "Swing" in estrategia else 2020)
-        riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
+            riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
 
 @st.cache_data
 def obtener_df(path):
     return cargar_datos_cme(path)
 # ================= FIN SECCIÓN 1 =================
-# ================= SECCIÓN 2: EJECUCIÓN DE MODELOS, GRÁFICOS, EXCEL Y SQL =================
+# ================= SECCIÓN 2: FONDO MULTI-ESTRATEGIA Y MONTE CARLO =================
 if "Fondo Multi-Estrategia" in estrategia:
     with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -223,39 +230,43 @@ elif "Auditoría Estadística" in estrategia:
         fig_hist = px.histogram(cap_finales, nbins=40, title="Distribución de Capital Final tras 1,000 Escenarios Aleatorios")
         fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
         st.plotly_chart(fig_hist, use_container_width=True)
-
+# ================= FIN SECCIÓN 2 =================
+# ================= SECCIÓN 3: EJECUCIÓN E-NANO NINJATRADER, GRÁFICOS Y SQL =================
 else:
     with st.spinner("Procesando datos con Polars..."):
-        if "Filtro de Colchón" in estrategia:
-            ruta, tick = mapa_archivos[activo]
-            trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon)
+        if "E-nano NinjaTrader" in estrategia:
+            ruta, tick, val_pt = mapa_archivos[activo]
+            trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt)
         elif "v2.0 Élite" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
         elif "Absorción Pánico" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_absorcion_panico_compras_ui(ruta, tick, anio_inicio)
         elif "Vencimiento Trimestral" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_vencimiento_trimestral_ui(ruta, tick, anio_inicio, nivel_vencimiento)
         elif "Kalman" in estrategia:
             trades = ejecutar_kalman_pairs_es_nq(ruta_datos("ES"), ruta_datos("NQ"), anio_inicio, umbral_z)
         elif "Swing 1H v1.0" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_1h(ruta, tick, anio_inicio, solo_compras, solo_mitad_semana)
         elif "VWAP 15m" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_ruptura_bajista_vwap_15m(obtener_df(ruta), tick, anio_inicio)
         elif "ORB" in estrategia:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_orb_15m(obtener_df(ruta), tick, anio_inicio, solo_compras)
         else:
-            ruta, tick = mapa_archivos[activo]
+            ruta, tick, _ = mapa_archivos[activo]
             trades = simular_semanal_extremo(obtener_df(ruta), tick, anio_inicio)
 
     if trades:
         df_res = pd.DataFrame(trades)
-        df_res["pnl_usd"] = df_res["r"] * riesgo_usd
+        if "pnl_real_usd" in df_res.columns:
+            df_res["pnl_usd"] = df_res["pnl_real_usd"] * n_contratos
+        else:
+            df_res["pnl_usd"] = df_res["r"] * riesgo_usd
         df_res["capital_acumulado"] = df_res["pnl_usd"].cumsum()
 
         tot = len(df_res)
@@ -268,7 +279,7 @@ else:
         c1.metric("Operaciones Cerradas", f"{tot}")
         c2.metric("TP / SL", f"{ganadas} / {perdidas}")
         c3.metric("Win Rate (%)", f"{win_rate:.2f}%")
-        c4.metric("Resultado Neto ($ USD)", f"${pnl_total:+,.2f}")
+        c4.metric("Neto Real ($ USD)", f"${pnl_total:+,.2f}")
 
         buffer_excel = io.BytesIO()
         df_resumen = pd.DataFrame([{
@@ -291,12 +302,11 @@ else:
             st.download_button(
                 label="📥 Descargar Reporte Limpio en Excel (.xlsx)",
                 data=buffer_excel.getvalue(),
-                file_name=f"Reporte_{activo[:2]}_{anio_inicio}.xlsx",
+                file_name=f"Reporte_{activo[:4]}_{anio_inicio}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-# ================= SECCIÓN 3: GRÁFICOS, TABLA AUDITADA Y SQL =================
-        fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Acumulada — {activo} ({estrategia})")
+        fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real E-nano (Con Comisiones y Spread) — {activo}")
         st.plotly_chart(fig, use_container_width=True)
         st.dataframe(df_res.tail(15), use_container_width=True)
 
@@ -307,5 +317,3 @@ else:
     else:
         st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
 # ================= FIN SECCIÓN 3 =================
-
-
