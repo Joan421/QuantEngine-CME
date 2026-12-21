@@ -1,3 +1,4 @@
+import math
 from datetime import date, timedelta
 import polars as pl
 
@@ -44,17 +45,19 @@ def simular_lunes_viernes_colchon_ui(
 
     jueves_trim = obtener_jueves_trimestrales(anio_inicio, 2027)
     costo_spread_pts = slippage_ticks * tick
+    valor_tick_usd = max(tick * valor_punto_usd, 1e-6)
+    # Ticks exactos necesarios para cubrir spread + comisión RT + 1 tick limpio de ganancia neta
+    ticks_be_positivo = slippage_ticks + math.ceil(comision_rt_usd / valor_tick_usd) + 1
     trades = []
 
-    def registrar_trade(fecha_str: str, tipo_str: str, pts_brutos: float, atr_ref: float, es_be: bool = False):
+    def registrar_trade(fecha_str: str, tipo_str: str, pts_brutos: float, atr_ref: float):
         pts_netos = pts_brutos - costo_spread_pts
         usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
         r_neto = round(float(pts_netos / atr_ref), 2)
-        estado = "BE" if es_be else ("TP" if usd_neto > 0 else "SL")
         trades.append({
             "fecha": fecha_str,
             "tipo": tipo_str,
-            "res": estado,
+            "res": "TP" if usd_neto > 0 else "SL",
             "r": r_neto,
             "puntos_netos": round(float(pts_netos), 2),
             "pnl_real_usd": usd_neto,
@@ -82,7 +85,7 @@ def simular_lunes_viernes_colchon_ui(
         atr_l = max(atr24[idx_lunes[-1]], tick)
 
         if (cierre_l - min_l) / atr_l < umbral_colchon_atr:
-            registrar_trade(dt_ent, "LUN_VIE_SALIDA_LUNES", cierre_l - ent, atr_l, es_be=False)
+            registrar_trade(dt_ent, "LUN_VIE_SALIDA_LUNES", cierre_l - ent, atr_l)
             continue
 
         sl_actual = min_l - tick
@@ -91,21 +94,22 @@ def simular_lunes_viernes_colchon_ui(
 
         for i in range(idx_lunes[-1] + 1, len(sub)):
             if l[i] <= sl_actual:
-                etq = "LUN_VIE_BREAKEVEN" if be_activado else "LUN_VIE_SL_MIN_LUNES"
-                registrar_trade(dt_ent, etq, sl_actual - ent, atr_l, es_be=be_activado)
+                etq = "LUN_VIE_BREAKEVEN_PROFIT" if be_activado else "LUN_VIE_SL_MIN_LUNES"
+                registrar_trade(dt_ent, etq, sl_actual - ent, atr_l)
                 salio = True
                 break
 
+            # Activar Breakeven positivo (+1 tick neto sobre comisiones y spread) al alcanzar +1.5 ATR
             if not be_activado and (h[i] - ent) >= (1.5 * atr_l):
-                sl_actual = ent + (5 * tick)
+                sl_actual = ent + (ticks_be_positivo * tick)
                 be_activado = True
 
             if dias[i] in jueves_trim and dts[i].hour >= 16:
-                registrar_trade(dt_ent, "LUN_VIE_CIERRE_TRIM", c[i] - ent, atr_l, es_be=False)
+                registrar_trade(dt_ent, "LUN_VIE_CIERRE_TRIM", c[i] - ent, atr_l)
                 salio = True
                 break
 
         if not salio:
-            registrar_trade(dt_ent, "LUN_VIE_CIERRE_VIERNES", c[-1] - ent, atr_l, es_be=False)
+            registrar_trade(dt_ent, "LUN_VIE_CIERRE_VIERNES", c[-1] - ent, atr_l)
 
     return trades
