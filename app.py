@@ -26,7 +26,7 @@ from portafolio_institucional_combinado import (
 from src.database import guardar_simulacion, obtener_historial_simulaciones
 
 st.set_page_config(page_title="CME Quant Backtest & Risk Engine", layout="wide")
-st.title("📊 Motor Cuantitativo, Kalman Filter & Auditoría Monte Carlo — Futuros CME")
+st.title("📊 Motor Cuantitativo, E-nano NinjaTrader & Auditoría Monte Carlo — Futuros CME")
 st.markdown("Arquitectura institucional con **Polars**, **Filtro de Kalman**, **Risk Parity**, **Monte Carlo** y persistencia en **SQL**.")
 
 def ruta_datos(simbolo):
@@ -42,14 +42,14 @@ mapa_archivos = {
 with st.sidebar:
     st.header("Configuración del Experimento")
     estrategia = st.selectbox(
-        "Modo de Simulación / Estrategia",
+        "Modo de Simulación / Estrategia Principal",
         [
-            "🗓️ Lunes -> Viernes E-nano NinjaTrader (Colchón 1.5 ATR + BE)",
+            "⭐ Estrategia Principal: Lunes -> Viernes E-nano NinjaTrader (Colchón 1.5 ATR + BE)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
             "🏛️ Fondo Multi-Estrategia ($100k | Kalman + Risk Parity)",
-            "🎲 Auditoría Estadística (Monte Carlo 1,000 Sims + Estrés Spread)",
+            "🎲 Auditoría Estadística Fondo (Monte Carlo 1,000 Sims + Spread)",
             "🔬 Arbitraje Estadístico — Filtro de Kalman 2D (ES / NQ)",
             "Swing 1H v1.0: POC Semanal + VWAP + CVD (70% WR)",
             "Ruptura Bajista VWAP 15m (Solo Ventas, 2 Velas)",
@@ -80,9 +80,16 @@ with st.sidebar:
         anio_inicio = st.slider("Año inicial de evaluación", 2015, 2025, 2020)
         riesgo_usd = st.number_input("Riesgo fijo por operación ($ USD)", min_value=5, max_value=1000, value=10)
     else:
-        activo = st.selectbox("Índice Futuro E-nano CME", ["NNQ / NQ (E-nano Nasdaq-100 | $0.20/pt)", "NES / ES (E-nano S&P 500 | $0.50/pt)", "NDOW / YM (E-nano Dow Jones | $0.05/pt)"])
+        activo = st.selectbox(
+            "Índice Futuro E-nano CME",
+            [
+                "NNQ / NQ (E-nano Nasdaq-100 | $0.20/pt)",
+                "NES / ES (E-nano S&P 500 | $0.50/pt)",
+                "NDOW / YM (E-nano Dow Jones | $0.05/pt)",
+            ],
+        )
         if "E-nano NinjaTrader" in estrategia:
-            st.info("Simula ejecución real en NinjaTrader con contratos E-nano, comisiones RT y Bid-Ask Spread.")
+            st.success("Estrategia Principal Activa: Compra apertura Lunes, salida temprana si Colchón < 1.5 ATR, Breakeven positivo al ir +1.5 ATR y cierre Viernes.")
             n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
             comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
             slippage_nt = st.slider("Spread + Slippage (en Ticks ida/vuelta)", 0, 6, 2)
@@ -117,7 +124,7 @@ with st.sidebar:
 def obtener_df(path):
     return cargar_datos_cme(path)
 # ================= FIN SECCIÓN 1 =================
-# ================= SECCIÓN 2: FONDO MULTI-ESTRATEGIA Y MONTE CARLO =================
+# ================= SECCIÓN 2: FONDO MULTI-ESTRATEGIA Y MONTE CARLO FONDO =================
 if "Fondo Multi-Estrategia" in estrategia:
     with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -231,9 +238,9 @@ elif "Auditoría Estadística" in estrategia:
         fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
         st.plotly_chart(fig_hist, use_container_width=True)
 # ================= FIN SECCIÓN 2 =================
-# ================= SECCIÓN 3: EJECUCIÓN E-NANO NINJATRADER, GRÁFICOS Y SQL =================
+# ================= SECCIÓN 3: ESTRATEGIA PRINCIPAL E-NANO + AUDITORÍA COMPLETA EN VIVO =================
 else:
-    with st.spinner("Procesando datos con Polars..."):
+    with st.spinner("Procesando datos y auditoría institucional con Polars..."):
         if "E-nano NinjaTrader" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
             trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt)
@@ -271,16 +278,14 @@ else:
 
         tot = len(df_res)
         ganadas = int((df_res["res"] == "TP").sum())
-        empates_be = int((df_res["res"] == "BE").sum())
         perdidas = int((df_res["res"] == "SL").sum())
-        denom_wr = max(ganadas + perdidas, 1)
-        win_rate = (ganadas / denom_wr) * 100
+        win_rate = (ganadas / tot) * 100
         pnl_total = df_res["pnl_usd"].sum()
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Operaciones Cerradas", f"{tot}")
-        c2.metric("TP / BE / SL", f"{ganadas} / {empates_be} / {perdidas}")
-        c3.metric("Win Rate (%)", f"{win_rate:.2f}%")
+        c2.metric("TP / SL", f"{ganadas} / {perdidas}")
+        c3.metric("Win Rate Neto (%)", f"{win_rate:.2f}%")
         c4.metric("Neto Real ($ USD)", f"${pnl_total:+,.2f}")
 
         buffer_excel = io.BytesIO()
@@ -308,8 +313,80 @@ else:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-        fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real E-nano (Con Comisiones y Spread) — {activo}")
+        fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real (Con Comisiones y Spread) — {activo}")
         st.plotly_chart(fig, use_container_width=True)
+
+        # Panel de Auditoría Institucional Exclusivo para la Estrategia Principal E-nano
+        if "E-nano NinjaTrader" in estrategia:
+            st.divider()
+            st.subheader("🛡️ Auditoría Institucional Completa — Estrategia Principal E-nano")
+
+            pnls = df_res["pnl_usd"].to_numpy()
+            curva = df_res["capital_acumulado"].to_numpy()
+            picos = np.maximum.accumulate(np.insert(curva, 0, 0.0))[1:]
+            max_dd_usd = float(np.max(picos - curva))
+
+            gan_arr = pnls[pnls > 0]
+            per_arr = pnls[pnls <= 0]
+            profit_factor = float(np.sum(gan_arr) / abs(np.sum(per_arr))) if len(per_arr) > 0 else 99.0
+            sharpe_anual = float((np.mean(pnls) / np.std(pnls)) * np.sqrt(52.0)) if np.std(pnls) > 0 else 0.0
+
+            racha_act, max_racha = 0, 0
+            for p in pnls:
+                if p <= 0:
+                    racha_act += 1
+                    max_racha = max(max_racha, racha_act)
+                else:
+                    racha_act = 0
+
+            # Estrés con doble de spread (slippage_nt * 2)
+            trades_estres = simular_lunes_viernes_colchon_ui(
+                ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt * 2
+            )
+            neto_estres = sum(t["pnl_real_usd"] * n_contratos for t in trades_estres)
+
+            a1, a2, a3, a4 = st.columns(4)
+            a1.metric("Profit Factor", f"{profit_factor:.2f}")
+            a2.metric("Sharpe Anualizado", f"{sharpe_anual:.2f}")
+            a3.metric("Max Drawdown ($ USD)", f"-${max_dd_usd:,.2f}", f"Racha máx SL: {max_racha}")
+            a4.metric(f"Estrés Spread ({slippage_nt*2} ticks)", f"${neto_estres:+,.2f}")
+
+            # Monte Carlo Bootstrap (1,000 escenarios)
+            rng = np.random.default_rng(seed=42)
+            n_sims_enano = 1000
+            finales_mc = np.zeros(n_sims_enano)
+            dds_mc = np.zeros(n_sims_enano)
+            tray_mc = {}
+            for s in range(n_sims_enano):
+                muestra = rng.choice(pnls, size=len(pnls), replace=True)
+                c_sim = np.cumsum(muestra)
+                finales_mc[s] = c_sim[-1]
+                p_sim = np.maximum.accumulate(np.insert(c_sim, 0, 0.0))[1:]
+                dds_mc[s] = np.max(p_sim - c_sim)
+                if s < 25:
+                    tray_mc[f"Sim_{s+1}"] = c_sim
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Monte Carlo Mediana (P50)", f"${np.median(finales_mc):+,.2f}")
+            m2.metric("Peor Escenario (P5)", f"${np.percentile(finales_mc, 5):+,.2f}")
+            m3.metric("Max Drawdown Peor (P95)", f"-${np.percentile(dds_mc, 95):,.2f}")
+            m4.metric("Probabilidad de Pérdida", f"{np.mean(finales_mc <= 0)*100:.2f}%")
+
+            col_aud1, col_aud2 = st.columns(2)
+            with col_aud1:
+                st.markdown("**Desglose por Mecanismo de Salida**")
+                df_desglose = df_res.groupby("tipo").agg(
+                    Operaciones=("res", "count"),
+                    Aporte_Neto_USD=("pnl_usd", "sum"),
+                ).reset_index().sort_values("Aporte_Neto_USD", ascending=False)
+                st.dataframe(df_desglose, use_container_width=True)
+
+            with col_aud2:
+                fig_mc_enano = px.line(pd.DataFrame(tray_mc), title="Abanico Monte Carlo (1,000 Sims E-nano)")
+                fig_mc_enano.update_layout(showlegend=False, xaxis_title="Semana", yaxis_title="Capital ($ USD)", height=320)
+                st.plotly_chart(fig_mc_enano, use_container_width=True)
+
+        st.subheader("📋 Registro Auditado de Últimas 15 Operaciones")
         st.dataframe(df_res.tail(15), use_container_width=True)
 
         st.subheader("🗄️ Historial de Experimentos Guardados (Base de Datos SQL)")
