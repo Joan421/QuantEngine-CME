@@ -2,6 +2,13 @@
 
 
 Plataforma modular de ingeniería de datos, econometría aplicada (**Filtro de Kalman 2D**), validación estadística (**Monte Carlo & Stress Testing**) y gestión de riesgo institucional (**Risk Parity**) desarrollada en **Python**. Diseñada para la ingesta, persistencia relacional y evaluación de modelos sobre +16 años de datos históricos de alta frecuencia (Futuros CME: ES, NQ, YM).
+QuantEngine-CME — Plataforma de Ingeniería de Datos, Econometría y Backtesting Algorítmico (Python, Polars, FastAPI, SQL, Streamlit, Docker)
+• Repositorio: https://github.com
+• Ingeniería de Datos de Alto Rendimiento: Diseñé e implementé un pipeline columnar vectorizado con Polars y NumPy capaz de procesar +16 años de series temporales financieras minuto a minuto (Apache Parquet) con conversión de zonas horarias y cálculo de microestructura (Volume Profile / POC, VWAP y Cumulative Volume Delta).
+• Arquitectura Backend & Persistencia Relacional: Desarrollé una API RESTful con FastAPI (documentada con OpenAPI/Swagger UI) y una capa de persistencia en SQLite / SQL para auditar ejecuciones, curvas de equidad y trazabilidad de operaciones, junto con exportación automatizada a Excel (OpenPyXL) y visualización interactiva en Streamlit / Plotly.
+• Modelado Estadístico & Gestión de Riesgo: Implementé un modelo de arbitraje estadístico mediante Filtro de Kalman 2D en espacio de estados, asignación dinámica de capital por Paridad de Riesgo (Risk Parity) y validación de robustez mediante Simulación de Monte Carlo (1,000 escenarios Bootstrap) y pruebas de estrés de Bid-Ask Spread.
+• Calidad de Software & DevOps (CI/CD): Escribí una suite de pruebas unitarias automatizadas con Pytest, contenedorización con Docker y flujos de integración continua en GitHub Actions.
+
 
 ##  Stack Tecnológico y Arquitectura
 * **Lenguaje Core:** Python 3.12 / 3.14
