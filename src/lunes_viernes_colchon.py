@@ -10,7 +10,15 @@ def obtener_jueves_trimestrales(anio_ini: int = 2010, anio_fin: int = 2027):
             jueves_cierre.add(tercer_viernes - timedelta(days=1))
     return jueves_cierre
 
-def simular_lunes_viernes_colchon_ui(ruta_parquet: str, tick: float, anio_inicio: int = 2020, umbral_colchon_atr: float = 1.50):
+def simular_lunes_viernes_colchon_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2020,
+    umbral_colchon_atr: float = 1.50,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
     df = pl.read_parquet(ruta_parquet)
     col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
     df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
@@ -35,7 +43,21 @@ def simular_lunes_viernes_colchon_ui(ruta_parquet: str, tick: float, anio_inicio
     ).drop_nulls().sort("ny_dt")
 
     jueves_trim = obtener_jueves_trimestrales(anio_inicio, 2027)
+    costo_spread_pts = slippage_ticks * tick
     trades = []
+
+    def registrar_trade(fecha_str: str, tipo_str: str, pts_brutos: float, atr_ref: float):
+        pts_netos = pts_brutos - costo_spread_pts
+        usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+        r_neto = round(float(pts_netos / atr_ref), 2)
+        trades.append({
+            "fecha": fecha_str,
+            "tipo": tipo_str,
+            "res": "TP" if usd_neto > 0 else "SL",
+            "r": r_neto,
+            "puntos_netos": round(float(pts_netos), 2),
+            "pnl_real_usd": usd_neto,
+        })
 
     for _, sub in df_1h.group_by("semana_op", maintain_order=True):
         if len(sub) < 40:
@@ -58,40 +80,31 @@ def simular_lunes_viernes_colchon_ui(ruta_parquet: str, tick: float, anio_inicio
         cierre_l = c[idx_lunes[-1]]
         atr_l = max(atr24[idx_lunes[-1]], tick)
 
-        # 1. Filtro de Colchón al cierre del lunes (< umbral ATR -> cerrar temprano)
         if (cierre_l - min_l) / atr_l < umbral_colchon_atr:
-            r_val = round(float((cierre_l - ent) / atr_l), 2)
-            trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_SALIDA_LUNES", "res": "TP" if r_val > 0 else "SL", "r": r_val})
+            registrar_trade(dt_ent, "LUN_VIE_SALIDA_LUNES", cierre_l - ent, atr_l)
             continue
 
-        # 2. Protección dinámica: inicia 1 tick bajo mínimo lunes y sube a Breakeven (+1 tick) al alcanzar +1.5 ATR
         sl_actual = min_l - tick
         be_activado = False
         salio = False
 
         for i in range(idx_lunes[-1] + 1, len(sub)):
             if l[i] <= sl_actual:
-                r_val = round(float((sl_actual - ent) / atr_l), 2)
-                if be_activado:
-                    trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_BREAKEVEN", "res": "TP", "r": r_val})
-                else:
-                    trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_SL_MIN_LUNES", "res": "SL", "r": r_val})
+                etq = "LUN_VIE_BREAKEVEN" if be_activado else "LUN_VIE_SL_MIN_LUNES"
+                registrar_trade(dt_ent, etq, sl_actual - ent, atr_l)
                 salio = True
                 break
 
-            # Activar Breakeven si el precio alcanza +1.5 ATR de ganancia abierta
             if not be_activado and (h[i] - ent) >= (1.5 * atr_l):
-                sl_actual = ent + tick
+                sl_actual = ent + (2 * tick)
                 be_activado = True
 
             if dias[i] in jueves_trim and dts[i].hour >= 16:
-                r_val = round(float((c[i] - ent) / atr_l), 2)
-                trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_CIERRE_TRIM", "res": "TP" if r_val > 0 else "SL", "r": r_val})
+                registrar_trade(dt_ent, "LUN_VIE_CIERRE_TRIM", c[i] - ent, atr_l)
                 salio = True
                 break
 
         if not salio:
-            r_val = round(float((c[-1] - ent) / atr_l), 2)
-            trades.append({"fecha": dt_ent, "tipo": "LUN_VIE_CIERRE_VIERNES", "res": "TP" if r_val > 0 else "SL", "r": r_val})
+            registrar_trade(dt_ent, "LUN_VIE_CIERRE_VIERNES", c[-1] - ent, atr_l)
 
     return trades
