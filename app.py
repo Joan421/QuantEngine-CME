@@ -271,13 +271,15 @@ else:
 
         tot = len(df_res)
         ganadas = int((df_res["res"] == "TP").sum())
+        empates_be = int((df_res["res"] == "BE").sum())
         perdidas = int((df_res["res"] == "SL").sum())
-        win_rate = (ganadas / tot) * 100
+        denom_wr = max(ganadas + perdidas, 1)
+        win_rate = (ganadas / denom_wr) * 100
         pnl_total = df_res["pnl_usd"].sum()
 
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Operaciones Cerradas", f"{tot}")
-        c2.metric("TP / SL", f"{ganadas} / {perdidas}")
+        c2.metric("TP / BE / SL", f"{ganadas} / {empates_be} / {perdidas}")
         c3.metric("Win Rate (%)", f"{win_rate:.2f}%")
         c4.metric("Neto Real ($ USD)", f"${pnl_total:+,.2f}")
 
