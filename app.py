@@ -1,4 +1,4 @@
-# ================= SECCIÓN 1: IMPORTS Y CONFIGURACIÓN DE BARRA LATERAL =================
+# ================= SECCIÓN 1: IMPORTS Y BARRA LATERAL =================
 import os
 import io
 import numpy as np
@@ -46,6 +46,7 @@ with st.sidebar:
         "Modo de Simulación / Estrategia Principal",
         [
             "⭐ Estrategia Principal: Lunes -> Viernes E-nano NinjaTrader (Colchón 1.5 ATR + BE)",
+            "⚡ Intradía: ORB 15m Barrido Trimestral + EMA200 (NNQ)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -63,6 +64,7 @@ with st.sidebar:
     nivel_vencimiento = "3_Pullback_VWAP_Semanal_Vol"
     ratio_swing_v2, filtrar_noticias_v2 = 1.5, True
     umbral_colchon, n_contratos, comision_nt, slippage_nt = 1.50, 1, 0.44, 2
+    filtrar_not_orb = True
 
     if "Fondo Multi-Estrategia" in estrategia:
         st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
@@ -90,11 +92,14 @@ with st.sidebar:
             ],
         )
         if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
-            st.success("Estrategia Principal Activa: Compra apertura Lunes, salida temprana si Colchón < 1.5 ATR, Breakeven positivo al ir +1.5 ATR y cierre Viernes.")
+            st.success("Estrategia E-nano NinjaTrader en 1m puro con comisiones RT, Bid-Ask Spread y Breakeven Positivo.")
             n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
             comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
             slippage_nt = st.slider("Spread + Slippage (en Ticks ida/vuelta)", 0, 6, 2)
-            umbral_colchon = st.slider("Umbral Colchón Mínimo Lunes (en ATR)", 0.50, 2.50, 1.50, 0.25)
+            if "E-nano NinjaTrader" in estrategia:
+                umbral_colchon = st.slider("Umbral Colchón Mínimo Lunes (en ATR)", 0.50, 2.50, 1.50, 0.25)
+            else:
+                filtrar_not_orb = st.checkbox("Evitar días de Noticias Macro (NFP / CPI / FOMC)", value=True)
             anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
             riesgo_usd = 10
         elif "v2.0 Élite" in estrategia:
@@ -239,12 +244,15 @@ elif "Auditoría Estadística" in estrategia:
         fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
         st.plotly_chart(fig_hist, use_container_width=True)
 # ================= FIN SECCIÓN 2 =================
-# ================= SECCIÓN 3: ESTRATEGIA PRINCIPAL E-NANO + AUDITORÍA COMPLETA EN VIVO =================
+# ================= SECCIÓN 3: EJECUCIÓN E-NANO (SEMANAL E INTRADÍA) + AUDITORÍA =================
 else:
     with st.spinner("Procesando datos y auditoría institucional con Polars..."):
-        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
+        if "E-nano NinjaTrader" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
             trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt)
+        elif "ORB 15m Barrido" in estrategia:
+            ruta, tick, val_pt = mapa_archivos[activo]
+            trades = simular_orb15m_barrido_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt, filtrar_not_orb)
         elif "v2.0 Élite" in estrategia:
             ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
@@ -317,10 +325,9 @@ else:
         fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real (Con Comisiones y Spread) — {activo}")
         st.plotly_chart(fig, use_container_width=True)
 
-        # Panel de Auditoría Institucional Exclusivo para la Estrategia Principal E-nano
         if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
             st.divider()
-            st.subheader("🛡️ Auditoría Institucional Completa — Estrategia Principal E-nano")
+            st.subheader("🛡️ Auditoría Institucional Completa — Ejecución E-nano NinjaTrader (1m)")
 
             pnls = df_res["pnl_usd"].to_numpy()
             curva = df_res["capital_acumulado"].to_numpy()
@@ -330,7 +337,8 @@ else:
             gan_arr = pnls[pnls > 0]
             per_arr = pnls[pnls <= 0]
             profit_factor = float(np.sum(gan_arr) / abs(np.sum(per_arr))) if len(per_arr) > 0 else 99.0
-            sharpe_anual = float((np.mean(pnls) / np.std(pnls)) * np.sqrt(52.0)) if np.std(pnls) > 0 else 0.0
+            factor_anual = 52.0 if "E-nano NinjaTrader" in estrategia else (len(pnls) / max(2026 - anio_inicio, 1))
+            sharpe_anual = float((np.mean(pnls) / np.std(pnls)) * np.sqrt(factor_anual)) if np.std(pnls) > 0 else 0.0
 
             racha_act, max_racha = 0, 0
             for p in pnls:
@@ -340,10 +348,10 @@ else:
                 else:
                     racha_act = 0
 
-            # Estrés con doble de spread (slippage_nt * 2)
-            trades_estres = simular_lunes_viernes_colchon_ui(
-                ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt * 2
-            )
+            if "E-nano NinjaTrader" in estrategia:
+                trades_estres = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt * 2)
+            else:
+                trades_estres = simular_orb15m_barrido_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt * 2, filtrar_not_orb)
             neto_estres = sum(t["pnl_real_usd"] * n_contratos for t in trades_estres)
 
             a1, a2, a3, a4 = st.columns(4)
@@ -352,7 +360,6 @@ else:
             a3.metric("Max Drawdown ($ USD)", f"-${max_dd_usd:,.2f}", f"Racha máx SL: {max_racha}")
             a4.metric(f"Estrés Spread ({slippage_nt*2} ticks)", f"${neto_estres:+,.2f}")
 
-            # Monte Carlo Bootstrap (1,000 escenarios)
             rng = np.random.default_rng(seed=42)
             n_sims_enano = 1000
             finales_mc = np.zeros(n_sims_enano)
@@ -384,7 +391,7 @@ else:
 
             with col_aud2:
                 fig_mc_enano = px.line(pd.DataFrame(tray_mc), title="Abanico Monte Carlo (1,000 Sims E-nano)")
-                fig_mc_enano.update_layout(showlegend=False, xaxis_title="Semana", yaxis_title="Capital ($ USD)", height=320)
+                fig_mc_enano.update_layout(showlegend=False, xaxis_title="Operación", yaxis_title="Capital ($ USD)", height=320)
                 st.plotly_chart(fig_mc_enano, use_container_width=True)
 
         st.subheader("📋 Registro Auditado de Últimas 15 Operaciones")
