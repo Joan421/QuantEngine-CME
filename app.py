@@ -19,6 +19,7 @@ from src.vencimiento_trimestral import (
     simular_absorcion_panico_compras_ui,
 )
 from src.lunes_viernes_colchon import simular_lunes_viernes_colchon_ui
+from src.orb15m_barrido_fractal import simular_orb15m_barrido_ui
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
     obtener_trades_vwap_15m_es,
@@ -88,7 +89,7 @@ with st.sidebar:
                 "NDOW / YM (E-nano Dow Jones | $0.05/pt)",
             ],
         )
-        if "E-nano NinjaTrader" in estrategia:
+        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
             st.success("Estrategia Principal Activa: Compra apertura Lunes, salida temprana si Colchón < 1.5 ATR, Breakeven positivo al ir +1.5 ATR y cierre Viernes.")
             n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
             comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
@@ -241,7 +242,7 @@ elif "Auditoría Estadística" in estrategia:
 # ================= SECCIÓN 3: ESTRATEGIA PRINCIPAL E-NANO + AUDITORÍA COMPLETA EN VIVO =================
 else:
     with st.spinner("Procesando datos y auditoría institucional con Polars..."):
-        if "E-nano NinjaTrader" in estrategia:
+        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
             trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt)
         elif "v2.0 Élite" in estrategia:
@@ -317,7 +318,7 @@ else:
         st.plotly_chart(fig, use_container_width=True)
 
         # Panel de Auditoría Institucional Exclusivo para la Estrategia Principal E-nano
-        if "E-nano NinjaTrader" in estrategia:
+        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
             st.divider()
             st.subheader("🛡️ Auditoría Institucional Completa — Estrategia Principal E-nano")
 
