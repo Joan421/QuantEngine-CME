@@ -1,0 +1,280 @@
+# ================= SECCIÓN 1 DE 2: MOTOR 2 (S11 MOMENTUM APERTURA 30M FRACTAL + CVD) =================
+import math
+import numpy as np
+import polars as pl
+
+def simular_motor2_momentum_30m_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2020,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns([
+        pl.col("ny_dt").dt.date().alias("fecha"),
+        (pl.col("ny_dt").dt.hour().cast(pl.Int32) * 60 + pl.col("ny_dt").dt.minute().cast(pl.Int32)).alias("min_dia"),
+        pl.col("ny_dt").dt.weekday().alias("dia_sem"),
+        pl.col("ny_dt").dt.year().alias("anio"),
+        pl.col("ny_dt").dt.month().alias("mes"),
+        pl.col("ny_dt").dt.quarter().alias("trimestre"),
+        (pl.col("ny_dt").dt.iso_year().cast(pl.Utf8) + "_" + pl.col("ny_dt").dt.week().cast(pl.Utf8)).alias("semana_id"),
+        pl.when((pl.col("high") - pl.col("low")) > 0)
+        .then(pl.col("volume") * (((pl.col("close") - pl.col("low")) - (pl.col("high") - pl.col("close"))) / (pl.col("high") - pl.col("low"))))
+        .otherwise(0.0)
+        .alias("delta_vol"),
+    ]).filter((pl.col("dia_sem") <= 5) & (pl.col("anio") >= max(2010, anio_inicio - 1))).sort("ny_dt")
+
+    df = df.with_columns(pl.col("close").ewm_mean(span=200).shift(1).alias("ema200_1m"))
+
+    df_spot = df.filter((pl.col("min_dia") >= 570) & (pl.col("min_dia") <= 959)).sort("ny_dt")
+    df_spot = df_spot.with_columns(pl.col("delta_vol").cum_sum().over("fecha").alias("cvd_spot"))
+
+    diario = (
+        df_spot.group_by("fecha", maintain_order=True)
+        .agg([
+            pl.col("open").first().alias("s_open"),
+            pl.col("close").last().alias("s_close"),
+            pl.col("semana_id").first().alias("semana_id"),
+            pl.col("anio").first().alias("anio"),
+            pl.col("mes").first().alias("mes"),
+            pl.col("trimestre").first().alias("trimestre"),
+            pl.len().alias("n_min"),
+        ])
+        .filter(pl.col("n_min") >= 300)
+        .sort("fecha")
+        .with_columns(pl.col("s_close").shift(1).alias("prev_s_close"))
+    )
+
+    sem_ini = diario.group_by("semana_id", maintain_order=True).agg(pl.col("s_open").first().alias("sem_open"))
+    mes_ini = diario.group_by(["anio", "mes"], maintain_order=True).agg(pl.col("s_open").first().alias("mes_open"))
+    trim_ini = diario.group_by(["anio", "trimestre"], maintain_order=True).agg(pl.col("s_open").first().alias("trim_open"))
+
+    diario = (
+        diario.join(sem_ini, on="semana_id", how="left")
+        .join(mes_ini, on=["anio", "mes"], how="left")
+        .join(trim_ini, on=["anio", "trimestre"], how="left")
+        .with_columns([
+            (pl.col("prev_s_close") > pl.col("sem_open")).alias("sem_alcista"),
+            (pl.col("prev_s_close") > pl.col("mes_open")).alias("mes_alcista"),
+            (pl.col("prev_s_close") > pl.col("trim_open")).alias("trim_alcista"),
+        ])
+        .filter(pl.col("anio") >= anio_inicio)
+        .drop_nulls(subset=["prev_s_close", "sem_open", "mes_open", "trim_open"])
+    )
+
+    df_final = df_spot.join(
+        diario.select(["fecha", "sem_alcista", "mes_alcista", "trim_alcista"]), on="fecha", how="inner"
+    ).drop_nulls(subset=["ema200_1m"]).sort("ny_dt")
+
+    costo_spread_pts = slippage_ticks * tick
+    valor_tick_usd = max(tick * valor_punto_usd, 1e-6)
+    ticks_be_positivo = slippage_ticks + math.ceil(comision_rt_usd / valor_tick_usd) + 1
+
+    trades = []
+    for _, sub in df_final.group_by("fecha", maintain_order=True):
+        if len(sub) < 300:
+            continue
+
+        h, l, c = sub["high"].to_numpy(), sub["low"].to_numpy(), sub["close"].to_numpy()
+        cvd, ema200 = sub["cvd_spot"].to_numpy(), sub["ema200_1m"].to_numpy()
+        min_d = sub["min_dia"].to_numpy()
+        dts = sub["ny_dt"].to_list()
+
+        f_alc = bool(sub["sem_alcista"][0]) and bool(sub["mes_alcista"][0]) and bool(sub["trim_alcista"][0])
+        f_baj = (not bool(sub["sem_alcista"][0])) and (not bool(sub["mes_alcista"][0])) and (not bool(sub["trim_alcista"][0]))
+
+        idx_30m = np.where((min_d >= 570) & (min_d <= 599))[0]
+        idx_cierre = np.where(min_d <= 955)[0]
+        if len(idx_30m) < 25 or len(idx_cierre) == 0:
+            continue
+
+        i30 = int(idx_30m[-1])
+        i_fin = int(idx_cierre[-1])
+        if i30 >= i_fin:
+            continue
+
+        h30, l30, c30 = float(h[idx_30m].max()), float(l[idx_30m].min()), float(c[i30])
+        rng30 = max(h30 - l30, tick)
+
+        dir_op, ent, sl = None, 0.0, 0.0
+        if f_alc and ((c30 - l30) / rng30) >= 0.75 and cvd[i30] > 0 and c30 > ema200[i30]:
+            dir_op, ent, sl = "COMPRA", c30, l30 - tick
+        elif f_baj and ((h30 - c30) / rng30) >= 0.75 and cvd[i30] < 0 and c30 < ema200[i30]:
+            dir_op, ent, sl = "VENTA", c30, h30 + tick
+
+        if dir_op is None:
+            continue
+
+        riesgo = abs(ent - sl)
+        if riesgo < 4 * tick:
+            continue
+
+        tp1 = (ent + riesgo) if dir_op == "COMPRA" else (ent - riesgo)
+        tp2 = (ent + 2.0 * riesgo) if dir_op == "COMPRA" else (ent - 2.0 * riesgo)
+        sl_be = (ent + ticks_be_positivo * tick) if dir_op == "COMPRA" else (ent - ticks_be_positivo * tick)
+
+        sl_din, be_on, salio, pts_b, motivo = sl, False, False, 0.0, "S11_CIERRE_1555"
+        for m in range(i30 + 1, i_fin + 1):
+            if dir_op == "COMPRA":
+                if l[m] <= sl_din:
+                    pts_b, salio = sl_din - ent, True
+                    motivo = "S11_BREAKEVEN_PROFIT" if be_on else "S11_SL"
+                    break
+                if not be_on and h[m] >= tp1:
+                    sl_din, be_on = sl_be, True
+                    if c[m] <= sl_din:
+                        pts_b, salio, motivo = sl_din - ent, True, "S11_BREAKEVEN_PROFIT"
+                        break
+                if h[m] >= tp2:
+                    pts_b, salio, motivo = tp2 - ent, True, "S11_TP_1A2"
+                    break
+            else:
+                if h[m] >= sl_din:
+                    pts_b, salio = ent - sl_din, True
+                    motivo = "S11_BREAKEVEN_PROFIT" if be_on else "S11_SL"
+                    break
+                if not be_on and l[m] <= tp1:
+                    sl_din, be_on = sl_be, True
+                    if c[m] >= sl_din:
+                        pts_b, salio, motivo = ent - sl_din, True, "S11_BREAKEVEN_PROFIT"
+                        break
+                if l[m] <= tp2:
+                    pts_b, salio, motivo = ent - tp2, True, "S11_TP_1A2"
+                    break
+
+        if not salio:
+            pts_b = (float(c[i_fin]) - ent) if dir_op == "COMPRA" else (ent - float(c[i_fin]))
+
+        pts_netos = pts_b - costo_spread_pts
+        usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+        trades.append({
+            "fecha": dts[i30].strftime("%Y-%m-%d %H:%M"),
+            "tipo": f"{dir_op}_{motivo}",
+            "res": "TP" if usd_neto > 0 else "SL",
+            "r": round(float(pts_netos / riesgo), 2),
+            "puntos_netos": round(float(pts_netos), 2),
+            "pnl_real_usd": usd_neto,
+        })
+
+    return trades
+# ================= FIN SECCIÓN 1 DE 2 =================
+# ================= SECCIÓN 2 DE 2: MOTOR 3 (ESTACIONAL BIDIRECCIONAL 13 DÍAS ÉLITE) =================
+DIAS_ELITE_COMPRA = {
+    (1, 4): "Ene_D04", (4, 9): "Abr_D09", (5, 6): "May_D06", (5, 10): "May_D10",
+    (5, 16): "May_D16", (8, 21): "Ago_D21", (10, 3): "Oct_D03", (11, 9): "Nov_D09",
+}
+DIAS_ELITE_VENTA = {
+    (2, 17): "Feb_D17", (4, 14): "Abr_D14", (9, 21): "Sep_D21", (11, 7): "Nov_D07", (12, 19): "Dic_D19",
+}
+
+def simular_motor3_estacional_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2010,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns([
+        (pl.col("ny_dt") + pl.duration(hours=6)).dt.date().alias("dia_op"),
+        (pl.col("ny_dt").dt.hour().cast(pl.Int32) * 60 + pl.col("ny_dt").dt.minute().cast(pl.Int32)).alias("min_ny"),
+    ]).filter((pl.col("dia_op").dt.weekday() <= 5) & (pl.col("dia_op").dt.year() >= max(2010, anio_inicio - 1))).with_columns([
+        pl.col("dia_op").dt.year().alias("anio"),
+        pl.col("dia_op").dt.month().alias("mes"),
+    ]).sort("ny_dt")
+
+    diario = (
+        df.group_by("dia_op", maintain_order=True)
+        .agg([
+            pl.col("anio").first().alias("anio"),
+            pl.col("mes").first().alias("mes"),
+            pl.col("high").max().alias("d_high"),
+            pl.col("low").min().alias("d_low"),
+            pl.len().alias("n_min"),
+        ])
+        .filter(pl.col("n_min") >= 600)
+        .sort("dia_op")
+        .with_columns([
+            (pl.col("d_high") - pl.col("d_low")).rolling_mean(window_size=14).shift(1).alias("atr_diario"),
+            pl.col("d_high").shift(1).alias("prev_day_high"),
+            pl.col("d_low").shift(1).alias("prev_day_low"),
+            pl.col("dia_op").cum_count().over(["anio", "mes"]).alias("num_dia_mes"),
+        ])
+        .filter(pl.col("anio") >= anio_inicio)
+        .drop_nulls(subset=["atr_diario", "prev_day_high", "prev_day_low"])
+    )
+
+    df_manana = (
+        df.filter((pl.col("min_ny") >= 570) & (pl.col("min_ny") <= 719))
+        .join(
+            diario.select(["dia_op", "anio", "mes", "num_dia_mes", "prev_day_high", "prev_day_low", "atr_diario"]),
+            on=["dia_op", "anio", "mes"],
+            how="inner",
+        )
+        .sort("ny_dt")
+    )
+
+    costo_spread_pts = slippage_ticks * tick
+    trades = []
+
+    for _, sub in df_manana.group_by("dia_op", maintain_order=True):
+        if len(sub) < 100:
+            continue
+
+        clave = (int(sub["mes"][0]), int(sub["num_dia_mes"][0]))
+        if clave not in DIAS_ELITE_COMPRA and clave not in DIAS_ELITE_VENTA:
+            continue
+
+        o, h, l, c = sub["open"].to_numpy(), sub["high"].to_numpy(), sub["low"].to_numpy(), sub["close"].to_numpy()
+        dts = sub["ny_dt"].to_list()
+        prev_dh, prev_dl = float(sub["prev_day_high"][0]), float(sub["prev_day_low"][0])
+        atr_d = max(float(sub["atr_diario"][0]), 10 * tick)
+
+        ent = float(o[0])
+        salio_sl, pts_b = False, 0.0
+
+        if clave in DIAS_ELITE_COMPRA:
+            sl = max(prev_dl - tick, ent - (1.0 * atr_d))
+            riesgo = ent - sl
+            if riesgo < 4 * tick:
+                continue
+            for idx in range(len(sub)):
+                if l[idx] <= sl:
+                    pts_b, salio_sl = sl - ent, True; break
+            if not salio_sl:
+                pts_b = float(c[-1]) - ent
+            etq_tipo = f"COMPRA_{DIAS_ELITE_COMPRA[clave]}_{'SL' if salio_sl else 'CIERRE_1159'}"
+        else:
+            sl = min(prev_dh + tick, ent + (1.0 * atr_d))
+            riesgo = sl - ent
+            if riesgo < 4 * tick:
+                continue
+            for idx in range(len(sub)):
+                if h[idx] >= sl:
+                    pts_b, salio_sl = ent - sl, True; break
+            if not salio_sl:
+                pts_b = ent - float(c[-1])
+            etq_tipo = f"VENTA_{DIAS_ELITE_VENTA[clave]}_{'SL' if salio_sl else 'CIERRE_1159'}"
+
+        pts_netos = pts_b - costo_spread_pts
+        usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+        trades.append({
+            "fecha": dts[0].strftime("%Y-%m-%d %H:%M"),
+            "tipo": etq_tipo,
+            "res": "TP" if usd_neto > 0 else "SL",
+            "r": round(float(pts_netos / riesgo), 2),
+            "puntos_netos": round(float(pts_netos), 2),
+            "pnl_real_usd": usd_neto,
+        })
+
+    return trades
+# ================= FIN SECCIÓN 2 DE 2 =================

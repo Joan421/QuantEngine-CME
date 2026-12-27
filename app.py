@@ -1,4 +1,4 @@
-# ================= SECCIÓN 1: IMPORTS Y BARRA LATERAL =================
+# ================= SECCIÓN 1 DE 3: IMPORTS Y BARRA LATERAL CON 3 MOTORES OFICIALES =================
 import os
 import io
 import numpy as np
@@ -19,7 +19,10 @@ from src.vencimiento_trimestral import (
     simular_absorcion_panico_compras_ui,
 )
 from src.lunes_viernes_colchon import simular_lunes_viernes_colchon_ui
-from src.orb15m_barrido_fractal import simular_orb15m_barrido_ui
+from src.motores_intradia_elite import (
+    simular_motor2_momentum_30m_ui,
+    simular_motor3_estacional_ui,
+)
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
     obtener_trades_vwap_15m_es,
@@ -45,8 +48,9 @@ with st.sidebar:
     estrategia = st.selectbox(
         "Modo de Simulación / Estrategia Principal",
         [
-            "⭐ Estrategia Principal: Lunes -> Viernes E-nano NinjaTrader (Colchón 1.5 ATR + BE)",
-            "⚡ Intradía: ORB 15m Barrido Trimestral + EMA200 (NNQ)",
+            "🥇 Motor 1 Semanal: Lunes -> Viernes E-nano (Colchón 1.5 ATR + BE)",
+            "🥈 Motor 2 Intradía: Momentum Apertura 30m + Fractal + CVD (NNQ)",
+            "🥉 Motor 3 Estacional: 13 Días Élite Bidireccional (09:30 -> 11:59 NY)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -55,16 +59,13 @@ with st.sidebar:
             "🔬 Arbitraje Estadístico — Filtro de Kalman 2D (ES / NQ)",
             "Swing 1H v1.0: POC Semanal + VWAP + CVD (70% WR)",
             "Ruptura Bajista VWAP 15m (Solo Ventas, 2 Velas)",
-            "ORB 15m NY + VWAP (Alta Frecuencia)",
-            "Reversión Máximo Semanal Anterior (ES)",
         ],
     )
 
     solo_compras, solo_mitad_semana = False, False
     nivel_vencimiento = "3_Pullback_VWAP_Semanal_Vol"
     ratio_swing_v2, filtrar_noticias_v2 = 1.5, True
-    umbral_colchon, n_contratos, comision_nt, slippage_nt = 1.50, 1, 0.44, 2
-    filtrar_not_orb = True
+    umbral_colchon, solo_noviembre, n_contratos, comision_nt, slippage_nt = 1.50, False, 1, 0.44, 2
 
     if "Fondo Multi-Estrategia" in estrategia:
         st.info("Portafolio descorrelacionado: Swing CVD + VWAP 15m + Filtro de Kalman 2D.")
@@ -91,16 +92,19 @@ with st.sidebar:
                 "NDOW / YM (E-nano Dow Jones | $0.05/pt)",
             ],
         )
-        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
-            st.success("Estrategia E-nano NinjaTrader en 1m puro con comisiones RT, Bid-Ask Spread y Breakeven Positivo.")
+        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3")):
+            st.success("Motor Oficial E-nano NinjaTrader en 1m puro con comisiones RT y Bid-Ask Spread.")
             n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
             comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
             slippage_nt = st.slider("Spread + Slippage (en Ticks ida/vuelta)", 0, 6, 2)
-            if "E-nano NinjaTrader" in estrategia:
+            if "Motor 1" in estrategia:
                 umbral_colchon = st.slider("Umbral Colchón Mínimo Lunes (en ATR)", 0.50, 2.50, 1.50, 0.25)
+                solo_noviembre = st.checkbox("Filtrar solo Estacionalidad Élite Noviembre (PF > 2.4)", value=False)
+                anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+            elif "Motor 2" in estrategia:
+                anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
             else:
-                filtrar_not_orb = st.checkbox("Evitar días de Noticias Macro (NFP / CPI / FOMC)", value=True)
-            anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
+                anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
             riesgo_usd = 10
         elif "v2.0 Élite" in estrategia:
             st.info("Habilita Compras o Ventas según Apertura Trimestral + EMA 200, filtra RSI (25-70) y cierra antes del vencimiento.")
@@ -129,8 +133,8 @@ with st.sidebar:
 @st.cache_data
 def obtener_df(path):
     return cargar_datos_cme(path)
-# ================= FIN SECCIÓN 1 =================
-# ================= SECCIÓN 2: FONDO MULTI-ESTRATEGIA Y MONTE CARLO FONDO =================
+# ================= FIN SECCIÓN 1 DE 3 =================
+# ================= SECCIÓN 2 DE 3: FONDO MULTI-ESTRATEGIA Y MONTE CARLO FONDO =================
 if "Fondo Multi-Estrategia" in estrategia:
     with st.spinner("Ejecutando motor institucional (Swing CVD + VWAP 15m + Filtro de Kalman)..."):
         t1 = obtener_trades_swing_nq(ruta_datos("NQ"), anio_inicio)
@@ -243,16 +247,21 @@ elif "Auditoría Estadística" in estrategia:
         fig_hist = px.histogram(cap_finales, nbins=40, title="Distribución de Capital Final tras 1,000 Escenarios Aleatorios")
         fig_hist.update_layout(showlegend=False, xaxis_title="Capital Final ($ USD)", yaxis_title="Frecuencia")
         st.plotly_chart(fig_hist, use_container_width=True)
-# ================= FIN SECCIÓN 2 =================
-# ================= SECCIÓN 3: EJECUCIÓN E-NANO (SEMANAL E INTRADÍA) + AUDITORÍA =================
+# ================= FIN SECCIÓN 2 DE 3 =================
+# ================= SECCIÓN 3 DE 3: EJECUCIÓN DE LOS 3 MOTORES OFICIALES + AUDITORÍA =================
 else:
     with st.spinner("Procesando datos y auditoría institucional con Polars..."):
-        if "E-nano NinjaTrader" in estrategia:
+        if "Motor 1" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
             trades = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt)
-        elif "ORB 15m Barrido" in estrategia:
+            if solo_noviembre:
+                trades = [t for t in trades if t["fecha"][5:7] == "11"]
+        elif "Motor 2" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
-            trades = simular_orb15m_barrido_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt, filtrar_not_orb)
+            trades = simular_motor2_momentum_30m_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt)
+        elif "Motor 3" in estrategia:
+            ruta, tick, val_pt = mapa_archivos[activo]
+            trades = simular_motor3_estacional_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt)
         elif "v2.0 Élite" in estrategia:
             ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
@@ -267,15 +276,9 @@ else:
         elif "Swing 1H v1.0" in estrategia:
             ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_1h(ruta, tick, anio_inicio, solo_compras, solo_mitad_semana)
-        elif "VWAP 15m" in estrategia:
-            ruta, tick, _ = mapa_archivos[activo]
-            trades = simular_ruptura_bajista_vwap_15m(obtener_df(ruta), tick, anio_inicio)
-        elif "ORB" in estrategia:
-            ruta, tick, _ = mapa_archivos[activo]
-            trades = simular_orb_15m(obtener_df(ruta), tick, anio_inicio, solo_compras)
         else:
             ruta, tick, _ = mapa_archivos[activo]
-            trades = simular_semanal_extremo(obtener_df(ruta), tick, anio_inicio)
+            trades = simular_ruptura_bajista_vwap_15m(obtener_df(ruta), tick, anio_inicio)
 
     if trades:
         df_res = pd.DataFrame(trades)
@@ -325,7 +328,7 @@ else:
         fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real (Con Comisiones y Spread) — {activo}")
         st.plotly_chart(fig, use_container_width=True)
 
-        if "E-nano NinjaTrader" in estrategia or "ORB 15m Barrido" in estrategia:
+        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3")):
             st.divider()
             st.subheader("🛡️ Auditoría Institucional Completa — Ejecución E-nano NinjaTrader (1m)")
 
@@ -337,8 +340,8 @@ else:
             gan_arr = pnls[pnls > 0]
             per_arr = pnls[pnls <= 0]
             profit_factor = float(np.sum(gan_arr) / abs(np.sum(per_arr))) if len(per_arr) > 0 else 99.0
-            factor_anual = 52.0 if "E-nano NinjaTrader" in estrategia else (len(pnls) / max(2026 - anio_inicio, 1))
-            sharpe_anual = float((np.mean(pnls) / np.std(pnls)) * np.sqrt(factor_anual)) if np.std(pnls) > 0 else 0.0
+            anios_ev = max(2026 - anio_inicio, 1)
+            sharpe_anual = float((np.mean(pnls) / np.std(pnls)) * np.sqrt(len(pnls) / anios_ev)) if np.std(pnls) > 0 else 0.0
 
             racha_act, max_racha = 0, 0
             for p in pnls:
@@ -348,10 +351,14 @@ else:
                 else:
                     racha_act = 0
 
-            if "E-nano NinjaTrader" in estrategia:
+            if "Motor 1" in estrategia:
                 trades_estres = simular_lunes_viernes_colchon_ui(ruta, tick, anio_inicio, umbral_colchon, val_pt, comision_nt, slippage_nt * 2)
+                if solo_noviembre:
+                    trades_estres = [t for t in trades_estres if t["fecha"][5:7] == "11"]
+            elif "Motor 2" in estrategia:
+                trades_estres = simular_motor2_momentum_30m_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt * 2)
             else:
-                trades_estres = simular_orb15m_barrido_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt * 2, filtrar_not_orb)
+                trades_estres = simular_motor3_estacional_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt * 2)
             neto_estres = sum(t["pnl_real_usd"] * n_contratos for t in trades_estres)
 
             a1, a2, a3, a4 = st.columns(4)
@@ -403,4 +410,4 @@ else:
             st.dataframe(pd.DataFrame(historial_sql), use_container_width=True)
     else:
         st.warning("No se encontraron operaciones cerradas con los filtros seleccionados.")
-# ================= FIN SECCIÓN 3 =================
+# ================= FIN SECCIÓN 3 DE 3 =================
