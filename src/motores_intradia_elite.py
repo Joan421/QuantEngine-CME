@@ -278,3 +278,139 @@ def simular_motor3_estacional_ui(
 
     return trades
 # ================= FIN SECCIÓN 2 DE 2 =================
+
+
+# ================= SECCIÓN 3 DE 3: MOTOR 4 WALK-FORWARD DÍA COMPLETO 1M =================
+def simular_motor4_walkforward_1m_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2020,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns(
+        (pl.col("ny_dt") + pl.duration(hours=6)).alias("dt_op")
+    ).with_columns([
+        pl.col("dt_op").dt.date().alias("dia_op"),
+        pl.col("dt_op").dt.weekday().alias("dia_sem"),
+        pl.col("dt_op").dt.year().alias("anio"),
+        pl.col("dt_op").dt.month().alias("mes"),
+        pl.col("dt_op").dt.quarter().alias("trimestre"),
+    ]).filter((pl.col("dia_sem") <= 5) & (pl.col("anio") >= 2010)).with_columns(
+        pl.when(pl.col("mes") <= 6).then(1).otherwise(2).alias("semestre")
+    ).sort("ny_dt")
+
+    diario = (
+        df.group_by("dia_op", maintain_order=True)
+        .agg([
+            pl.col("anio").first().alias("anio"),
+            pl.col("semestre").first().alias("semestre"),
+            pl.col("trimestre").first().alias("trimestre"),
+            pl.col("mes").first().alias("mes"),
+            pl.col("open").first().alias("d_open"),
+            pl.col("high").max().alias("d_high"),
+            pl.col("low").min().alias("d_low"),
+            pl.col("close").last().alias("d_close"),
+            pl.len().alias("n_min"),
+        ])
+        .filter(pl.col("n_min") >= 600)
+        .sort("dia_op")
+        .with_columns([
+            pl.col("dia_op").cum_count().over(["anio", "mes"]).alias("dia_habil"),
+            (pl.col("d_close") > pl.col("d_open")).alias("es_verde"),
+            pl.col("d_close").shift(1).alias("prev_close"),
+            pl.col("d_high").shift(1).alias("prev_high"),
+            pl.col("d_low").shift(1).alias("prev_low"),
+            (pl.col("d_high") - pl.col("d_low")).rolling_mean(window_size=14).shift(1).alias("atr_d"),
+        ])
+        .filter(pl.col("dia_habil") <= 22)
+    )
+
+    ini_sem = diario.group_by(["anio", "semestre"], maintain_order=True).agg(pl.col("d_open").first().alias("open_sem"))
+    ini_trim = diario.group_by(["anio", "trimestre"], maintain_order=True).agg(pl.col("d_open").first().alias("open_trim"))
+
+    diario = (
+        diario.join(ini_sem, on=["anio", "semestre"], how="left")
+        .join(ini_trim, on=["anio", "trimestre"], how="left")
+        .drop_nulls(subset=["prev_close", "open_sem", "open_trim", "atr_d"])
+        .sort("dia_op")
+    )
+
+    minutos_por_dia = {k[0]: v for k, v in df.group_by("dia_op", maintain_order=True)}
+    costo_spread_pts = slippage_ticks * tick
+
+    anios_eval = sorted(diario.filter(pl.col("anio") >= max(2015, anio_inicio))["anio"].unique().to_list())
+    trades = []
+
+    for yr in anios_eval:
+        hist_yr = (
+            diario.filter(pl.col("anio") < yr)
+            .group_by(["mes", "dia_habil"], maintain_order=True)
+            .agg([pl.len().alias("n"), pl.col("es_verde").mean().alias("pv")])
+            .filter(pl.col("n") >= 5)
+        )
+        mapa_yr = {(int(r["mes"]), int(r["dia_habil"])): ("COMPRA" if float(r["pv"]) >= 0.50 else "VENTA") for r in hist_yr.iter_rows(named=True)}
+
+        for row in diario.filter(pl.col("anio") == yr).sort("dia_op").iter_rows(named=True):
+            clave = (int(row["mes"]), int(row["dia_habil"]))
+            d_op = row["dia_op"]
+            if clave not in mapa_yr or d_op not in minutos_por_dia:
+                continue
+
+            dir_op = mapa_yr[clave]
+            pc, o_sem, o_trim = float(row["prev_close"]), float(row["open_sem"]), float(row["open_trim"])
+            ok_sem = (pc > o_sem) if dir_op == "COMPRA" else (pc < o_sem)
+            ok_trim = (pc > o_trim) if dir_op == "COMPRA" else (pc < o_trim)
+            if not (ok_sem and ok_trim):
+                continue
+
+            sub_1m = minutos_por_dia[d_op]
+            o_arr, h_arr, l_arr, c_arr = sub_1m["open"].to_numpy(), sub_1m["high"].to_numpy(), sub_1m["low"].to_numpy(), sub_1m["close"].to_numpy()
+            dts_arr = sub_1m["ny_dt"].to_list()
+
+            ent = float(o_arr[0])
+            atr_val = max(float(row["atr_d"]), 10 * tick)
+
+            salio_sl, pts_b = False, 0.0
+            if dir_op == "COMPRA":
+                sl = max(float(row["prev_low"]) - tick, ent - atr_val)
+                riesgo = ent - sl
+                if riesgo < 4 * tick:
+                    continue
+                for m in range(len(sub_1m)):
+                    if l_arr[m] <= sl:
+                        pts_b, salio_sl = sl - ent, True
+                        break
+                if not salio_sl:
+                    pts_b = float(c_arr[-1]) - ent
+            else:
+                sl = min(float(row["prev_high"]) + tick, ent + atr_val)
+                riesgo = sl - ent
+                if riesgo < 4 * tick:
+                    continue
+                for m in range(len(sub_1m)):
+                    if h_arr[m] >= sl:
+                        pts_b, salio_sl = ent - sl, True
+                        break
+                if not salio_sl:
+                    pts_b = ent - float(c_arr[-1])
+
+            pts_netos = pts_b - costo_spread_pts
+            usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+            motivo = f"{dir_op}_M{clave[0]:02d}D{clave[1]:02d}_{'SL_1M' if salio_sl else 'CIERRE_1659'}"
+
+            trades.append({
+                "fecha": dts_arr[0].strftime("%Y-%m-%d %H:%M"),
+                "tipo": motivo,
+                "res": "TP" if usd_neto > 0 else "SL",
+                "r": round(float(pts_netos / riesgo), 2),
+                "puntos_netos": round(float(pts_netos), 2),
+                "pnl_real_usd": usd_neto,
+            })
+
+    return trades
