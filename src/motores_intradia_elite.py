@@ -579,3 +579,118 @@ def simular_motor5_gemelo_fractal_ui(
                 "pnl_real_usd": usd_neto,
             })
     return trades
+
+
+# ================= SECCIÓN 5 DE 5: MOTOR 6 RANGO CONTENIDO (ASIA > 0.60 ATR + LONDRES INSIDE) =================
+def simular_motor6_rango_contenido_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2010,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns([
+        (pl.col("ny_dt") + pl.duration(hours=6)).alias("dt_op"),
+        (pl.col("ny_dt").dt.hour().cast(pl.Int32) * 60 + pl.col("ny_dt").dt.minute().cast(pl.Int32)).alias("min_ny"),
+    ]).with_columns([
+        pl.col("dt_op").dt.date().alias("dia_op"),
+        pl.col("dt_op").dt.weekday().alias("dia_sem"),
+        pl.col("dt_op").dt.year().alias("anio"),
+        pl.col("dt_op").dt.month().alias("mes"),
+        pl.col("dt_op").dt.quarter().alias("trimestre"),
+        (pl.col("dt_op").dt.iso_year().cast(pl.Utf8) + "_" + pl.col("dt_op").dt.week().cast(pl.Utf8)).alias("semana_id"),
+    ]).filter((pl.col("dia_sem") <= 5) & (pl.col("anio") >= max(2009, anio_inicio - 1))).sort("ny_dt")
+
+    asia = (
+        df.filter((pl.col("min_ny") >= 1080) | (pl.col("min_ny") < 120))
+        .group_by("dia_op", maintain_order=True)
+        .agg([pl.col("open").first().alias("dia_o"), pl.col("high").max().alias("asia_h"), pl.col("low").min().alias("asia_l"), pl.col("volume").sum().alias("asia_v"), pl.len().alias("n_a")])
+        .filter(pl.col("n_a") >= 60)
+    )
+    londres = (
+        df.filter((pl.col("min_ny") >= 120) & (pl.col("min_ny") < 480))
+        .group_by("dia_op", maintain_order=True)
+        .agg([pl.col("high").max().alias("lon_h"), pl.col("low").min().alias("lon_l"), pl.col("volume").sum().alias("lon_v"), pl.len().alias("n_l")])
+        .filter(pl.col("n_l") >= 60)
+    )
+    pre_0929 = (
+        df.filter((pl.col("min_ny") >= 1080) | (pl.col("min_ny") <= 569))
+        .group_by("dia_op", maintain_order=True)
+        .agg([pl.col("close").last().alias("c_0929")])
+    )
+    ny = (
+        df.filter((pl.col("min_ny") >= 570) & (pl.col("min_ny") <= 955))
+        .group_by("dia_op", maintain_order=True)
+        .agg([
+            pl.col("anio").first().alias("anio"), pl.col("mes").first().alias("mes"),
+            pl.col("trimestre").first().alias("trimestre"), pl.col("semana_id").first().alias("semana_id"),
+            pl.col("high").max().alias("ny_h"), pl.col("low").min().alias("ny_l"), pl.len().alias("n_ny"),
+        ])
+        .filter(pl.col("n_ny") >= 300).sort("dia_op")
+        .with_columns((pl.col("ny_h") - pl.col("ny_l")).rolling_mean(window_size=14).shift(1).alias("atr_14"))
+        .drop_nulls(subset=["atr_14"])
+    )
+
+    base = ny.join(asia, on="dia_op", how="inner").join(londres, on="dia_op", how="inner").join(pre_0929, on="dia_op", how="inner").sort("dia_op")
+    sem_ini = base.group_by("semana_id", maintain_order=True).agg(pl.col("dia_o").first().alias("sem_o"))
+    mes_ini = base.group_by(["anio", "mes"], maintain_order=True).agg(pl.col("dia_o").first().alias("mes_o"))
+    trim_ini = base.group_by(["anio", "trimestre"], maintain_order=True).agg(pl.col("dia_o").first().alias("trim_o"))
+
+    base = (
+        base.join(sem_ini, on="semana_id", how="left")
+        .join(mes_ini, on=["anio", "mes"], how="left")
+        .join(trim_ini, on=["anio", "trimestre"], how="left")
+        .filter(pl.col("anio") >= anio_inicio).sort("dia_op")
+    )
+
+    df_spot = df.filter((pl.col("anio") >= anio_inicio) & (pl.col("min_ny") >= 570) & (pl.col("min_ny") <= 955)).sort("ny_dt")
+    minutos_dia = {k[0]: v for k, v in df_spot.group_by("dia_op", maintain_order=True)}
+    costo_spread_pts = slippage_ticks * tick
+    trades = []
+
+    for r in base.iter_rows(named=True):
+        d_op = r["dia_op"]
+        if d_op not in minutos_dia: continue
+        atr = max(float(r["atr_14"]), 10 * tick)
+        asia_h, asia_l = float(r["asia_h"]), float(r["asia_l"])
+        lon_h, lon_l = float(r["lon_h"]), float(r["lon_l"])
+        if lon_h > asia_h or lon_l < asia_l: continue
+        if ((asia_h - asia_l) / atr) <= 0.60 or (float(r["lon_v"]) / max(float(r["asia_v"]), 1.0)) >= 1.20: continue
+
+        c_0929 = float(r["c_0929"])
+        frac_alc = (c_0929 > float(r["sem_o"])) and (c_0929 > float(r["mes_o"])) and (c_0929 > float(r["trim_o"]))
+        frac_baj = (c_0929 < float(r["sem_o"])) and (c_0929 < float(r["mes_o"])) and (c_0929 < float(r["trim_o"]))
+        if not (frac_alc or frac_baj): continue
+
+        sub_1m = minutos_dia[d_op]
+        o_a, h_a, l_a, c_a = sub_1m["open"].to_numpy(), sub_1m["high"].to_numpy(), sub_1m["low"].to_numpy(), sub_1m["close"].to_numpy()
+        ent = float(o_a[0])
+        dir_op = "COMPRA" if frac_alc else "VENTA"
+        sl = (ent - 0.75 * atr) if dir_op == "COMPRA" else (ent + 0.75 * atr)
+        salio, pts_b = False, 0.0
+
+        if dir_op == "COMPRA":
+            for m in range(len(sub_1m)):
+                if l_a[m] <= sl: pts_b = sl - ent; salio = True; break
+            if not salio: pts_b = float(c_a[-1]) - ent
+        else:
+            for m in range(len(sub_1m)):
+                if h_a[m] >= sl: pts_b = ent - sl; salio = True; break
+            if not salio: pts_b = ent - float(c_a[-1])
+
+        pts_netos = pts_b - costo_spread_pts
+        usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+        trades.append({
+            "fecha": sub_1m["ny_dt"][0].strftime("%Y-%m-%d %H:%M"),
+            "tipo": f"{dir_op}_RANGO_CONTENIDO_{'SL' if salio else 'CIERRE_1555'}",
+            "res": "TP" if usd_neto > 0 else "SL",
+            "r": round(float(pts_netos / (0.75 * atr)), 2),
+            "puntos_netos": round(float(pts_netos), 2),
+            "pnl_real_usd": usd_neto,
+        })
+    return trades

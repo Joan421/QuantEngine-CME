@@ -24,6 +24,7 @@ from src.motores_intradia_elite import (
     simular_motor3_estacional_ui,
     simular_motor4_walkforward_1m_ui,
     simular_motor5_gemelo_fractal_ui,
+    simular_motor6_rango_contenido_ui,
 )
 from portafolio_institucional_combinado import (
     obtener_trades_swing_nq,
@@ -55,6 +56,7 @@ with st.sidebar:
             "🥉 Motor 3 Estacional: 13 Días Élite Bidireccional (09:30 -> 11:59 NY)",
             "🏅 Motor 4 Walk-Forward: Día Hábil + Sem/Trim + SL 1 ATR (1m)",
             "🧬 Motor 5 Gemelo Fractal KNN: Escaneo 09:29 NY (Dist <= 0.72 + CVD)",
+            "📦 Motor 6 Rango Contenido: Asia > 0.6 ATR + Londres Inside (09:30 NY)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -96,7 +98,7 @@ with st.sidebar:
                 "NDOW / YM (E-nano Dow Jones | $0.05/pt)",
             ],
         )
-        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3", "Motor 4", "Motor 5")):
+        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3", "Motor 4", "Motor 5", "Motor 6")):
             st.success("Motor Oficial E-nano NinjaTrader en 1m puro con comisiones RT y Bid-Ask Spread.")
             n_contratos = st.number_input("Cantidad de Contratos E-nano", min_value=1, max_value=50, value=1)
             comision_nt = st.number_input("Comisión + Fees Ida/Vuelta ($ USD/contrato)", min_value=0.0, max_value=5.0, value=0.44, step=0.05)
@@ -275,6 +277,9 @@ else:
         elif "Motor 5" in estrategia:
             ruta, tick, val_pt = mapa_archivos[activo]
             trades = simular_motor5_gemelo_fractal_ui(ruta, tick, anio_inicio, umbral_knn, val_pt, comision_nt, slippage_nt)
+        elif "Motor 6" in estrategia:
+            ruta, tick, val_pt = mapa_archivos[activo]
+            trades = simular_motor6_rango_contenido_ui(ruta, tick, anio_inicio, val_pt, comision_nt, slippage_nt)
         elif "v2.0 Élite" in estrategia:
             ruta, tick, _ = mapa_archivos[activo]
             trades = simular_swing_poc_vwap_cvd_v2(ruta, tick, anio_inicio, ratio_swing_v2, filtrar_noticias_v2)
@@ -341,7 +346,7 @@ else:
         fig = px.line(df_res, x="fecha", y="capital_acumulado", title=f"Curva de Equidad Neta Real (Con Comisiones y Spread) — {activo}")
         st.plotly_chart(fig, use_container_width=True)
 
-        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3", "Motor 4", "Motor 5")):
+        if any(k in estrategia for k in ("Motor 1", "Motor 2", "Motor 3", "Motor 4", "Motor 5", "Motor 6")):
             st.divider()
             st.subheader("🛡️ Auditoría Institucional Completa — Ejecución E-nano NinjaTrader (1m)")
 
