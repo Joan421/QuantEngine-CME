@@ -53,6 +53,7 @@ def mostrar_radar_en_vivo(riesgo_max_usd: float = 25.0):
     print("   1. Motor 1 (Semanal Lunes->Viernes): Si es Lunes, esperar subida >= +1.50 ATR desde apertura semanal.")
     print("   2. Motor 6 (Rango Contenido 09:30): Si Asia > 0.60 ATR + Londres dentro de Asia (Vol < 1.2x) -> Entrar a favor Sem/Mes/Trim.")
     print("   3. Motor 2 (Momentum 10:00 NY)    : Esperar vela 09:30-09:59 NY cierre en 25% extremo + CVD + EMA200 + Sem/Mes/Trim.")
+    print("   4. Motor 7A / 7B (2da Ruptura NY) : Si rompe Pre-NY -> cierra adentro -> 2da ruptura a favor Sem/Mes/Trim (Directa SL 0.55 ATR o Relleno FVG SL 0.65 ATR).")
 
     print("\n  [PRÓXIMAS FECHAS ÉLITE MOTOR 3 EN ENERO - ABRIL 2027]")
     for f_txt, desc in [
