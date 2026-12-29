@@ -414,3 +414,161 @@ def simular_motor4_walkforward_1m_ui(
             })
 
     return trades
+
+
+# ================= SECCIÓN 4 DE 4: MOTOR 5 GEMELO FRACTAL KNN (ESCANEO 09:29 NY | 1M) =================
+def _preparar_huellas_knn(ruta_parquet: str):
+    df = pl.read_parquet(ruta_parquet)
+    col_t = "ts_event" if "ts_event" in df.columns else df.columns[0]
+    df = df.with_columns(pl.col(col_t).dt.convert_time_zone("America/New_York").alias("ny_dt")).sort("ny_dt")
+
+    df = df.with_columns([
+        (pl.col("ny_dt") + pl.duration(hours=6)).dt.date().alias("dia_op"),
+        (pl.col("ny_dt").dt.hour().cast(pl.Int32) * 60 + pl.col("ny_dt").dt.minute().cast(pl.Int32)).alias("min_ny"),
+        (((pl.col("high") + pl.col("low") + pl.col("close")) / 3.0) * pl.col("volume")).alias("pv"),
+    ]).filter((pl.col("dia_op").dt.weekday() <= 5) & (pl.col("dia_op").dt.year() >= 2009)).with_columns([
+        pl.col("dia_op").dt.year().alias("anio"),
+        pl.col("dia_op").dt.month().alias("mes"),
+        pl.col("dia_op").dt.quarter().alias("trimestre"),
+        (pl.col("dia_op").dt.iso_year().cast(pl.Utf8) + "_" + pl.col("dia_op").dt.week().cast(pl.Utf8)).alias("semana_id"),
+    ]).sort("ny_dt")
+
+    df_pre = (
+        df.filter((pl.col("min_ny") >= 1080) | (pl.col("min_ny") <= 569))
+        .group_by("dia_op", maintain_order=True)
+        .agg([
+            pl.col("anio").first().alias("anio"),
+            pl.col("mes").first().alias("mes"),
+            pl.col("trimestre").first().alias("trimestre"),
+            pl.col("semana_id").first().alias("semana_id"),
+            pl.col("open").first().alias("pre_open"),
+            pl.col("high").max().alias("pre_high"),
+            pl.col("low").min().alias("pre_low"),
+            pl.col("close").last().alias("pre_close"),
+            pl.col("volume").sum().alias("pre_vol"),
+            pl.col("pv").sum().alias("pre_pv"),
+            pl.len().alias("n_pre"),
+        ])
+        .filter(pl.col("n_pre") >= 200)
+    )
+
+    df_ny = (
+        df.filter((pl.col("min_ny") >= 570) & (pl.col("min_ny") <= 955))
+        .group_by("dia_op", maintain_order=True)
+        .agg([
+            pl.col("open").first().alias("ny_open"),
+            pl.col("high").max().alias("ny_high"),
+            pl.col("low").min().alias("ny_low"),
+            pl.col("close").last().alias("ny_close"),
+            pl.len().alias("n_ny"),
+        ])
+        .filter(pl.col("n_ny") >= 300)
+    )
+
+    base = (
+        df_pre.join(df_ny, on="dia_op", how="inner").sort("dia_op")
+        .with_columns([
+            (pl.col("ny_high") - pl.col("ny_low")).rolling_mean(window_size=14).shift(1).alias("atr_14"),
+            pl.col("pre_vol").rolling_mean(window_size=20).shift(1).alias("vol_prom_20"),
+            pl.col("ny_close").shift(1).alias("prev_ny_close"),
+        ])
+        .drop_nulls(subset=["atr_14", "vol_prom_20", "prev_ny_close"])
+    )
+
+    sem_ini = base.group_by("semana_id", maintain_order=True).agg(pl.col("pre_open").first().alias("sem_open"))
+    mes_ini = base.group_by(["anio", "mes"], maintain_order=True).agg(pl.col("pre_open").first().alias("mes_open"))
+    trim_ini = base.group_by(["anio", "trimestre"], maintain_order=True).agg(pl.col("pre_open").first().alias("trim_open"))
+
+    base = (
+        base.join(sem_ini, on="semana_id", how="left")
+        .join(mes_ini, on=["anio", "mes"], how="left")
+        .join(trim_ini, on=["anio", "trimestre"], how="left")
+        .filter(pl.col("anio") >= 2010).sort("dia_op")
+    )
+    return df, base
+
+def simular_motor5_gemelo_fractal_ui(
+    ruta_parquet: str,
+    tick: float,
+    anio_inicio: int = 2020,
+    umbral_dist: float = 0.65,
+    valor_punto_usd: float = 0.20,
+    comision_rt_usd: float = 0.44,
+    slippage_ticks: int = 2,
+):
+    df, base = _preparar_huellas_knn(ruta_parquet)
+    fechas, anios, vectores, pts_ny_real, atr_arr = [], [], [], [], []
+    for r in base.iter_rows(named=True):
+        atr = max(float(r["atr_14"]), 1.0)
+        v_prom = max(float(r["vol_prom_20"]), 1.0)
+        pre_o, pre_h, pre_l, pre_c = float(r["pre_open"]), float(r["pre_high"]), float(r["pre_low"]), float(r["pre_close"])
+        rng_pre = max(pre_h - pre_l, 0.25)
+        vwap_pre = float(r["pre_pv"]) / max(float(r["pre_vol"]), 1.0)
+        vec = np.array([
+            (pre_c - pre_o) / atr, (pre_h - pre_l) / atr, (pre_c - pre_l) / rng_pre,
+            (pre_c - vwap_pre) / atr, np.log1p(float(r["pre_vol"]) / v_prom),
+            ((pre_c - float(r["sem_open"])) / atr) * 0.5,
+            ((pre_c - float(r["mes_open"])) / atr) * 0.35,
+            ((pre_c - float(r["trim_open"])) / atr) * 0.25,
+        ], dtype=np.float64)
+        fechas.append(r["dia_op"]); anios.append(int(r["anio"])); vectores.append(vec)
+        pts_ny_real.append(float(r["ny_close"]) - float(r["ny_open"])); atr_arr.append(atr)
+
+    anios_np, X_np, pts_np, atrs_np = np.array(anios), np.vstack(vectores), np.array(pts_ny_real), np.array(atr_arr)
+    df_spot = df.filter((pl.col("anio") >= max(2015, anio_inicio)) & (pl.col("min_ny") >= 570) & (pl.col("min_ny") <= 955)).sort("ny_dt")
+    minutos_por_dia = {k[0]: v for k, v in df_spot.group_by("dia_op", maintain_order=True)}
+    costo_spread_pts = slippage_ticks * tick
+    trades = []
+
+    for yr in sorted(list(set(a for a in anios if a >= max(2015, anio_inicio)))):
+        mask_tr = anios_np < yr
+        if np.sum(mask_tr) < 200: continue
+        X_tr, pts_tr, atrs_tr = X_np[mask_tr], pts_np[mask_tr], atrs_np[mask_tr]
+        fechas_tr = [fechas[k] for k in range(len(fechas)) if mask_tr[k]]
+        mu = np.mean(X_tr, axis=0)
+        sigma = np.where(np.std(X_tr, axis=0) > 1e-6, np.std(X_tr, axis=0), 1.0)
+        X_tr_norm = (X_tr - mu) / sigma
+
+        for i in np.where(anios_np == yr)[0]:
+            f_hoy = fechas[i]
+            if f_hoy not in minutos_por_dia: continue
+            dists = np.linalg.norm(X_tr_norm - ((X_np[i] - mu) / sigma), axis=1)
+            idx_g1 = int(np.argmin(dists))
+            dist_g1 = float(dists[idx_g1])
+            if dist_g1 > umbral_dist: continue
+
+            atr_hoy = max(float(atrs_np[i]), 10 * tick)
+            pts_g1_raw = float(pts_tr[idx_g1])
+            tp_proy_pts = (abs(pts_g1_raw) / max(float(atrs_tr[idx_g1]), 1.0)) * atr_hoy
+            dir_op = "COMPRA" if pts_g1_raw >= 0 else "VENTA"
+            sl_pts = 0.50 * atr_hoy
+
+            sub_1m = minutos_por_dia[f_hoy]
+            o_a, h_a, l_a, c_a = sub_1m["open"].to_numpy(), sub_1m["high"].to_numpy(), sub_1m["low"].to_numpy(), sub_1m["close"].to_numpy()
+            ent = float(o_a[0])
+            salio, pts_b, motivo = False, 0.0, "CIERRE_1555"
+
+            if dir_op == "COMPRA":
+                sl_p, tp_p = ent - sl_pts, ent + max(tp_proy_pts, 8 * tick)
+                for m in range(len(sub_1m)):
+                    if l_a[m] <= sl_p: pts_b, salio, motivo = sl_p - ent, True, "SL_0.5ATR"; break
+                    if h_a[m] >= tp_p: pts_b, salio, motivo = tp_p - ent, True, "TP_GEMELO"; break
+                if not salio: pts_b = float(c_a[-1]) - ent
+            else:
+                sl_p, tp_p = ent + sl_pts, ent - max(tp_proy_pts, 8 * tick)
+                for m in range(len(sub_1m)):
+                    if h_a[m] >= sl_p: pts_b, salio, motivo = ent - sl_p, True, "SL_0.5ATR"; break
+                    if l_a[m] <= tp_p: pts_b, salio, motivo = ent - tp_p, True, "TP_GEMELO"; break
+                if not salio: pts_b = ent - float(c_a[-1])
+
+            pts_netos = pts_b - costo_spread_pts
+            usd_neto = round(float((pts_netos * valor_punto_usd) - comision_rt_usd), 2)
+            trades.append({
+                "fecha": sub_1m["ny_dt"][0].strftime("%Y-%m-%d %H:%M"),
+                "tipo": f"{dir_op}_KNN({fechas_tr[idx_g1]}|D={dist_g1:.2f})_{motivo}",
+                "res": "TP" if usd_neto > 0 else "SL",
+                "r": round(float(pts_netos / sl_pts), 2),
+                "puntos_netos": round(float(pts_netos), 2),
+                "pnl_real_usd": usd_neto,
+            })
+    return trades
