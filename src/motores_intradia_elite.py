@@ -426,6 +426,10 @@ def _preparar_huellas_knn(ruta_parquet: str):
         (pl.col("ny_dt") + pl.duration(hours=6)).dt.date().alias("dia_op"),
         (pl.col("ny_dt").dt.hour().cast(pl.Int32) * 60 + pl.col("ny_dt").dt.minute().cast(pl.Int32)).alias("min_ny"),
         (((pl.col("high") + pl.col("low") + pl.col("close")) / 3.0) * pl.col("volume")).alias("pv"),
+        pl.when((pl.col("high") - pl.col("low")) > 0)
+        .then(pl.col("volume") * (((pl.col("close") - pl.col("low")) - (pl.col("high") - pl.col("close"))) / (pl.col("high") - pl.col("low"))))
+        .otherwise(0.0)
+        .alias("delta_vol"),
     ]).filter((pl.col("dia_op").dt.weekday() <= 5) & (pl.col("dia_op").dt.year() >= 2009)).with_columns([
         pl.col("dia_op").dt.year().alias("anio"),
         pl.col("dia_op").dt.month().alias("mes"),
@@ -447,6 +451,7 @@ def _preparar_huellas_knn(ruta_parquet: str):
             pl.col("close").last().alias("pre_close"),
             pl.col("volume").sum().alias("pre_vol"),
             pl.col("pv").sum().alias("pre_pv"),
+            pl.col("delta_vol").sum().alias("pre_cvd"),
             pl.len().alias("n_pre"),
         ])
         .filter(pl.col("n_pre") >= 200)
@@ -504,9 +509,11 @@ def simular_motor5_gemelo_fractal_ui(
         pre_o, pre_h, pre_l, pre_c = float(r["pre_open"]), float(r["pre_high"]), float(r["pre_low"]), float(r["pre_close"])
         rng_pre = max(pre_h - pre_l, 0.25)
         vwap_pre = float(r["pre_pv"]) / max(float(r["pre_vol"]), 1.0)
+        cvd_norm = float(r["pre_cvd"]) / max(float(r["pre_vol"]), 1.0)
         vec = np.array([
             (pre_c - pre_o) / atr, (pre_h - pre_l) / atr, (pre_c - pre_l) / rng_pre,
             (pre_c - vwap_pre) / atr, np.log1p(float(r["pre_vol"]) / v_prom),
+            cvd_norm,
             ((pre_c - float(r["sem_open"])) / atr) * 0.5,
             ((pre_c - float(r["mes_open"])) / atr) * 0.35,
             ((pre_c - float(r["trim_open"])) / atr) * 0.25,

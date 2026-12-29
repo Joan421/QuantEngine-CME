@@ -54,7 +54,7 @@ with st.sidebar:
             "🥈 Motor 2 Intradía: Momentum Apertura 30m + Fractal + CVD (NNQ)",
             "🥉 Motor 3 Estacional: 13 Días Élite Bidireccional (09:30 -> 11:59 NY)",
             "🏅 Motor 4 Walk-Forward: Día Hábil + Sem/Trim + SL 1 ATR (1m)",
-            "🧬 Motor 5 Gemelo Fractal KNN: Escaneo 09:29 NY (Dist <= 0.65)",
+            "🧬 Motor 5 Gemelo Fractal KNN: Escaneo 09:29 NY (Dist <= 0.72 + CVD)",
             "🚀 Swing 1H v2.0 Élite (Sesgo Trimestral + RSI + Ratio 1:1.5)",
             "🔥 Absorción Pánico Alta Volatilidad (Solo Compras | 63% WR)",
             "📅 Estacionalidad Vencimiento Trimestral (Triple Witching CME)",
@@ -108,7 +108,7 @@ with st.sidebar:
             elif "Motor 2" in estrategia:
                 anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2020)
             elif "Motor 5" in estrategia:
-                umbral_knn = st.slider("Umbral Máximo Similitud KNN (Distancia)", 0.40, 1.00, 0.65, 0.05)
+                umbral_knn = st.slider("Umbral Máximo Similitud KNN (Distancia)", 0.40, 1.20, 0.72, 0.04)
                 anio_inicio = st.slider("Año inicial de evaluación", 2015, 2026, 2026)
             else:
                 anio_inicio = st.slider("Año inicial de evaluación", 2010, 2025, 2010)
